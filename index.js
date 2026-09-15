@@ -7,6 +7,7 @@ const editais = [
     orgao: "SEAP/MA",
     cargo: "Especialista à Assistência Penitenciária - Especialidade: Direito",
     nivel: "Superior",
+    dataProva: "2026-12-20",
     materias: [
       {
         nome: "Língua Portuguesa",
@@ -198,6 +199,7 @@ const editais = [
     orgao: "Polícia Militar do Espírito Santo (PMES)",
     cargo: "Soldado Combatente (QPMP-C)",
     nivel: "Médio",
+    dataProva: "2026-09-27",
     materias: [
       {
         nome: "Língua Portuguesa",
@@ -273,6 +275,8 @@ const editais = [
     orgao: "Polícia Civil do Maranhão (PCMA)",
     cargo: "Delegado de Polícia Civil - 3ª Classe",
     nivel: "Superior",
+    dataProva: "2026-11-01",
+
     materias: [
       {
         nome: "Direito Digital",
@@ -443,8 +447,8 @@ const editais = [
     orgao: "Prefeitura de Aracaju (GMA)",
     cargo: "Guarda Municipal de Aracaju",
     nivel: "Médio",
+    dataProva: "2026-09-13",
     materias: [
-      // --- CONHECIMENTOS COMUNS ---
       {
         nome: "Língua Portuguesa",
         assuntos: [
@@ -493,7 +497,6 @@ const editais = [
           "Dinâmica econômica regional e a formação da Região Metropolitana de Aracaju"
         ]
       },
-      // --- CONHECIMENTOS ESPECÍFICOS ---
       {
         nome: "Noções de Direito Constitucional",
         assuntos: [
@@ -559,8 +562,8 @@ const editais = [
     orgao: "PROCON/AL",
     cargo: "Fiscal de Defesa do Consumidor",
     nivel: "Superior",
+    dataProva: "2026-11-29",    
     materias: [
-      // --- CONHECIMENTOS BÁSICOS (GERAIS) ---
       {
         nome: "Língua Portuguesa",
         assuntos: [
@@ -606,7 +609,6 @@ const editais = [
           "Aspectos econômicos e sociais de Alagoas"
         ]
       },
-      // --- CONHECIMENTOS ESPECÍFICOS ---
       {
         nome: "Direito do Consumidor (CDC)",
         assuntos: [
@@ -656,8 +658,6 @@ const editais = [
       }
     ]
   }
-
-  
 ];
 
 app.get('/', (req, res) => {
