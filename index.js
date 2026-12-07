@@ -26,7 +26,7 @@ app.get('/materias', async (req, res) => {
   
   editais.forEach(edital => {
     edital.materias.forEach(materia => {
-      nomesDasMaterias.add(materia.nome);
+      if (materia.nome.trim()) nomesDasMaterias.add(materia.nome);
     });
   });
 
@@ -39,8 +39,7 @@ app.get('/editais', async (req, res) => {
 });
 
 app.get('/editais/:id', async (req, res) => {
-  const idDoConcurso = parseInt(req.params.id);
-  const editalEncontrado = await buscarEdital(idDoConcurso);
+  const editalEncontrado = await buscarEdital(req.params.id);
   if (editalEncontrado) {
     res.json(editalEncontrado); 
   } else {
@@ -48,9 +47,28 @@ app.get('/editais/:id', async (req, res) => {
   }
 });
 
-app.use((err, req, res, next) => {
-  if (res.headersSent || err.status) return next(err);
-  console.error('Falha ao carregar os editais.', err.code || err.name);
+function ocultarCredenciais(valor) {
+  if (typeof valor !== 'string') return valor;
+  let texto = valor;
+  for (const segredo of [
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim(),
+    process.env.FIREBASE_PRIVATE_KEY,
+    process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+  ]) {
+    if (segredo) texto = texto.replaceAll(segredo, '[CREDENCIAL OMITIDA]');
+  }
+  return texto.replace(/-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA )?PRIVATE KEY-----/g,
+    '[CHAVE PRIVADA OMITIDA]');
+}
+
+app.use((error, req, res, next) => {
+  console.error('Falha ao carregar os editais:', {
+    name: ocultarCredenciais(error?.name),
+    code: ocultarCredenciais(error?.code),
+    message: ocultarCredenciais(error?.message),
+    stack: ocultarCredenciais(error?.stack),
+  });
+  if (res.headersSent || error.status) return next(error);
   res.status(500).json({ erro: 'Falha ao carregar os editais' });
 });
 

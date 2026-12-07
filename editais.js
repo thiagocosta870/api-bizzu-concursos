@@ -1,46 +1,52 @@
 const { obterFirestore } = require('./firebaseAdmin');
 
-function formatarEdital(doc) {
-  const dados = doc.data();
-  const valorId = dados.id ?? doc.id;
-  const id = Number(valorId);
-  const { orgao, cargo, nivel, materias } = dados;
-  const dataProva = typeof dados.dataProva?.toDate === 'function'
-    ? dados.dataProva.toDate().toISOString().slice(0, 10)
-    : dados.dataProva;
+function normalizarId(valor) {
+  const texto = String(valor ?? '').trim();
+  const numero = Number(texto);
+  return texto !== '' && Number.isSafeInteger(numero) ? numero : texto;
+}
 
-  if (!Number.isSafeInteger(id) || String(id) !== String(valorId) ||
-      ![orgao, cargo, nivel, dataProva].every(valor => typeof valor === 'string') ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(dataProva) || !Array.isArray(materias)) {
-    throw new Error('Edital com campos incompatíveis.');
+function formatarEdital(doc) {
+  const dados = doc.data() ?? {};
+  let dataProva = dados.dataProva;
+  if (typeof dataProva?.toDate === 'function') {
+    const data = dataProva.toDate();
+    dataProva = Number.isFinite(data.getTime()) ? data.toISOString().slice(0, 10) : '';
   }
 
   return {
-    id, orgao, cargo, nivel, dataProva,
-    materias: materias.map(materia => {
-      if (typeof materia?.nome !== 'string' || !Array.isArray(materia.assuntos) ||
-          !materia.assuntos.every(assunto => typeof assunto === 'string')) {
-        throw new Error('Matéria com campos incompatíveis.');
-      }
-      return { nome: materia.nome, assuntos: materia.assuntos };
-    }),
+    id: normalizarId(String(dados.id ?? '').trim() || doc.id),
+    orgao: typeof dados.orgao === 'string' ? dados.orgao : '',
+    cargo: typeof dados.cargo === 'string' ? dados.cargo : '',
+    nivel: typeof dados.nivel === 'string' ? dados.nivel : '',
+    dataProva: typeof dataProva === 'string' ? dataProva : '',
+    materias: (Array.isArray(dados.materias) ? dados.materias : [])
+      .filter(materia => materia && typeof materia.nome === 'string')
+      .map(materia => ({
+        nome: materia.nome,
+        assuntos: (Array.isArray(materia.assuntos) ? materia.assuntos : [])
+          .filter(assunto => typeof assunto === 'string'),
+      })),
   };
 }
 
 async function listarEditais() {
   const snapshot = await obterFirestore().collection('editais').get();
-  return snapshot.docs.map(formatarEdital).sort((a, b) => a.id - b.id);
+  return snapshot.docs.map(formatarEdital).sort((a, b) => {
+    if (typeof a.id === 'number' && typeof b.id === 'number') {
+      return Number(a.id) - Number(b.id);
+    }
+    if (typeof a.id === 'number') return -1;
+    if (typeof b.id === 'number') return 1;
+    return String(a.id).localeCompare(String(b.id));
+  });
 }
 
 async function buscarEdital(id) {
-  if (!Number.isSafeInteger(id)) return null;
-  const colecao = obterFirestore().collection('editais');
-  const resultado = await colecao.where('id', 'in', [id, String(id)]).limit(1).get();
-  if (!resultado.empty) return formatarEdital(resultado.docs[0]);
-
-  // O nome do documento também pode guardar o ID quando o campo id está ausente.
-  const doc = await colecao.doc(String(id)).get();
-  return doc.exists && doc.get('id') == null ? formatarEdital(doc) : null;
+  const idNormalizado = normalizarId(id);
+  if (idNormalizado === '') return null;
+  const editais = await listarEditais();
+  return editais.find(edital => edital.id === idNormalizado) ?? null;
 }
 
 module.exports = { listarEditais, buscarEdital };
