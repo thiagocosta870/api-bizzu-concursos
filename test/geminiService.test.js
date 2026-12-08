@@ -32,6 +32,26 @@ function resposta(finishReason = 'STOP', resultado = dados) {
   };
 }
 
+function conferirRegrasFidelidade(prompt) {
+  for (const trecho of [
+    '100% das disciplinas listadas no conteúdo programático do cargoAlvo',
+    'prova discursiva, redação ou etapa complementar',
+    'Atualidades (somente para a prova discursiva)',
+    'Preserve integralmente o conteúdo entre parênteses',
+    'especificações técnicas, subconceitos, manuais, normas, leis, artigos, enumerações técnicas e listas de exemplos',
+    '(posição, dispersão, assimetria e curtose)',
+    '(conforme Manual de Redação da Presidência da República)',
+    'números de leis, artigos e incisos',
+    'Ajuste apenas conectivos e pontuação ou quebre blocos longos em itens objetivos',
+    'Nunca resuma, omita matérias, funda tópicos perdendo termos ou apague detalhamentos entre parênteses',
+    'datas diferentes por cargo',
+    'dataProva estritamente a data correspondente ao cargoAlvo',
+    'sem aproveitar a data de outro cargo',
+  ]) {
+    assert.ok(prompt.includes(trecho), 'Instrução de fidelidade ausente no prompt: ' + trecho);
+  }
+}
+
 async function enviar(sequencia, body = { texto: 'Edital publico', cargoAlvo: 'Delegado' }) {
   respostas = sequencia;
   const res = await fetchOriginal('http://127.0.0.1:' + server.address().port + '/admin/extrair-edital', {
@@ -98,6 +118,7 @@ test('texto retorna o contrato de sucesso com origemExtracao e checklist complet
   assert.equal(config.temperature, 0.1);
   assert.equal(config.thinkingConfig.thinkingBudget, 1024);
   assert.match(chamadas[0].conteudo.systemInstruction.parts[0].text, /cobertura integral/);
+  conferirRegrasFidelidade(chamadas[0].conteudo.systemInstruction.parts[0].text);
   assert.ok(logs.some(([, detalhe]) => detalhe?.origemExtracao === 'texto'));
 });
 
@@ -146,6 +167,47 @@ test('RECITATION faz um retry a 0.35 com instrução de normalização e mesmo d
   assert.equal(segunda.conteudo.systemInstruction.parts.length, 2);
   assert.match(segunda.conteudo.systemInstruction.parts[1].text, /documento público fornecido pelo usuário/);
   assert.match(segunda.conteudo.systemInstruction.parts[1].text, /nomes de leis, artigos, conceitos e subitens/);
+  conferirRegrasFidelidade(primeira.conteudo.systemInstruction.parts[0].text);
+  conferirRegrasFidelidade(segunda.conteudo.systemInstruction.parts[1].text);
+});
+
+test('sucesso direto e retry conservam disciplinas discursivas, parênteses e data do cargo', async () => {
+  const resultadoModelo = {
+    ...dados,
+    dataProva: '2027-12-20',
+    materias: [
+      { nome: 'Estatística', assuntos: ['Medidas (posição, dispersão, assimetria e curtose)'] },
+      {
+        nome: 'Língua Portuguesa',
+        assuntos: ['Redação oficial (conforme Manual de Redação da Presidência da República)'],
+      },
+      {
+        nome: 'Atualidades (somente para a prova discursiva)',
+        assuntos: ['Contexto nacional (economia, política e sociedade)'],
+      },
+      {
+        nome: 'Legislação',
+        assuntos: ['Lei nº 14.133/2021 (arts. 1º a 5º e 11, incisos I a IV)'],
+      },
+    ],
+  };
+  for (const retry of [false, true]) {
+    const sequencia = retry
+      ? [resposta('RECITATION'), resposta('STOP', resultadoModelo)]
+      : [resposta('STOP', resultadoModelo)];
+    const resultado = await enviar(sequencia, {
+      cargoAlvo: 'Delegado',
+      texto: 'Cronograma. Delegado: prova em 20/12/2027. Escrivão: prova em 21/12/2027.\n' +
+        resultadoModelo.materias.map(materia => materia.nome + '\n' + materia.assuntos.join('\n')).join('\n'),
+    });
+    assert.equal(resultado.status, 200);
+    assert.deepEqual(Object.keys(resultado.body), ['orgao', 'cargo', 'nivel', 'dataProva', 'materias', 'meta']);
+    assert.deepEqual(resultado.body.materias, resultadoModelo.materias);
+    assert.equal(resultado.body.dataProva, '2027-12-20');
+    assert.deepEqual(resultado.body.meta, {
+      modelo: 'gemini-2.5-flash', totalMaterias: 4, totalAssuntos: 4, origemExtracao: 'texto',
+    });
+  }
 });
 
 test('RECITATION repetido retorna a mensagem específica e diagnósticos', async () => {

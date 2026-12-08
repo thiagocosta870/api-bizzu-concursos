@@ -65,7 +65,13 @@ test('extrator real processa PDF de 90 páginas e conserva o último assunto', a
   paginas[0] = 'ORGAO PCPE\nCARGOS: Delegado\n' + paginas[0];
   paginas[60] = 'ANEXO I - CRONOGRAMA\nData da prova 20/12/2027\n' + paginas[60];
   paginas[70] = 'ANEXO II - CONTEUDO PROGRAMATICO\n' + paginas[70];
-  paginas[89] = 'Ultimo assunto de Direito Penal\n' + paginas[89];
+  paginas[86] = 'Ultimo assunto de Direito Penal\n' + paginas[86];
+  paginas[87] = 'ATUALIDADES (SOMENTE PARA A PROVA DISCURSIVA)\n' +
+    'Temas contemporaneos (economia, politica e sociedade)\n' + paginas[87];
+  paginas[88] = 'Medidas (posicao, dispersao, assimetria e curtose)\n' +
+    'Redacao oficial (conforme Manual de Redacao da Presidencia da Republica)\n' +
+    'Lei 14.133/2021 (arts. 1 a 5 e 11, incisos I a IV)\nANEXO III - FORMULARIOS\n' + paginas[88];
+  paginas[89] = 'ASSINATURAS\nAutoridade responsavel\n' + paginas[89];
   const resultado = await extrairTextoPdf(criarPdf(paginas));
   assert.equal(resultado.origemExtracao, 'pdf-texto');
   assert.equal(resultado.totalPaginas, 90);
@@ -74,6 +80,13 @@ test('extrator real processa PDF de 90 páginas e conserva o último assunto', a
   assert.match(resultado.texto, /CARGOS: Delegado/);
   assert.match(resultado.texto, /Data da prova 20\/12\/2027/);
   assert.match(resultado.texto, /Ultimo assunto de Direito Penal/);
+  assert.match(resultado.texto, /ATUALIDADES \(SOMENTE PARA A PROVA DISCURSIVA\)/);
+  assert.match(resultado.texto, /Temas contemporaneos \(economia, politica e sociedade\)/);
+  assert.match(resultado.texto, /Medidas \(posicao, dispersao, assimetria e curtose\)/);
+  assert.match(resultado.texto, /Redacao oficial \(conforme Manual de Redacao da Presidencia da Republica\)/);
+  assert.match(resultado.texto, /Lei 14.133\/2021 \(arts. 1 a 5 e 11, incisos I a IV\)/);
+  assert.match(resultado.texto, /ANEXO III - FORMULARIOS/);
+  assert.match(resultado.texto, /ASSINATURAS/);
   assert.match(resultado.texto, /\[Página 90\]/);
 });
 
