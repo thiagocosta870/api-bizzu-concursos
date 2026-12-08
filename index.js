@@ -1,5 +1,7 @@
 const express = require('express');
 const { listarEditais, buscarEdital } = require('./editais');
+const { verificarAdmin } = require('./verificarAdmin');
+const { extrairEdital } = require('./geminiService');
 const app = express();
 
 
@@ -47,6 +49,10 @@ app.get('/editais/:id', async (req, res) => {
   }
 });
 
+app.post('/admin/extrair-edital', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
+  res.json(await extrairEdital(req.body));
+});
+
 function ocultarCredenciais(valor) {
   if (typeof valor !== 'string') return valor;
   let texto = valor;
@@ -54,6 +60,8 @@ function ocultarCredenciais(valor) {
     process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim(),
     process.env.FIREBASE_PRIVATE_KEY,
     process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+    process.env.GEMINI_API_KEY?.trim(),
+    process.env.GEMINI_API_KEY ? encodeURIComponent(process.env.GEMINI_API_KEY.trim()) : '',
   ]) {
     if (segredo) texto = texto.replaceAll(segredo, '[CREDENCIAL OMITIDA]');
   }
@@ -62,13 +70,27 @@ function ocultarCredenciais(valor) {
 }
 
 app.use((error, req, res, next) => {
-  console.error('Falha ao carregar os editais:', {
+  const rotaAdmin = req.route?.path === '/admin/extrair-edital';
+  console.error(rotaAdmin ? 'Falha ao extrair o edital:' : 'Falha ao carregar os editais:', {
     name: ocultarCredenciais(error?.name),
     code: ocultarCredenciais(error?.code),
     message: ocultarCredenciais(error?.message),
     stack: ocultarCredenciais(error?.stack),
+    ...(error?.detalhes ? { detalhes: ocultarCredenciais(JSON.stringify(error.detalhes)) } : {}),
   });
-  if (res.headersSent || error.status) return next(error);
+  if (res.headersSent) return next(error);
+  if (rotaAdmin) {
+    if (error.type === 'entity.too.large') {
+      return res.status(413).json({ erro: 'O JSON excede o limite de 4.5 MB. Reduza o texto ou PDF em base64.' });
+    }
+    if (error.type === 'entity.parse.failed') {
+      return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
+    }
+    return res.status(error.status || 500).json({
+      erro: error.mensagemPublica || 'Falha ao extrair o edital. Tente novamente.',
+    });
+  }
+  if (error.status) return next(error);
   res.status(500).json({ erro: 'Falha ao carregar os editais' });
 });
 

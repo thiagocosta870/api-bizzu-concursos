@@ -45,15 +45,24 @@ function lerContaDeServico() {
 
 let firestore;
 
-function obterFirestore() {
-  if (firestore) return firestore;
+function inicializarFirebase() {
   if (!admin.apps.length) {
     admin.initializeApp({ credential: admin.credential.cert(lerContaDeServico()) });
   }
+}
+
+function obterAuth() {
+  inicializarFirebase();
+  return admin.auth();
+}
+
+function obterFirestore() {
+  if (firestore) return firestore;
+  inicializarFirebase();
   const instancia = admin.firestore();
   instancia.settings({ preferRest: true });
   firestore = instancia;
   return firestore;
 }
 
-module.exports = { obterFirestore };
+module.exports = { obterFirestore, obterAuth };

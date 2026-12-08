@@ -1,0 +1,100 @@
+# API Bizzu Concursos
+
+API Express em CommonJS para Node 24, com leitura da coleção `editais` do Cloud Firestore e extração de editais pelo Google Gemini.
+
+## Configuração
+
+Execute `npm install`, copie `.env.example` para `.env` e preencha as variáveis. Para iniciar localmente, execute `node index.js`. A porta padrão é 3000, configurável por `PORT`.
+
+Na Vercel, cadastre as mesmas variáveis nas configurações do projeto e faça um novo deploy.
+
+| Variável | Uso |
+| --- | --- |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | JSON completo da conta de serviço Firebase. Tem prioridade sobre as variáveis separadas. |
+| `FIREBASE_PROJECT_ID` | ID do projeto, para configuração por variáveis separadas. |
+| `FIREBASE_CLIENT_EMAIL` | E-mail da conta de serviço, para configuração por variáveis separadas. |
+| `FIREBASE_PRIVATE_KEY` | Chave privada, para configuração por variáveis separadas. Aceita quebras de linha escapadas como `\n`. |
+| `ADMIN_EMAILS` | E-mails autorizados do Firebase Authentication, separados por vírgula. A comparação ignora maiúsculas e espaços. Lista vazia resulta em acesso negado. |
+| `GEMINI_API_KEY` | Chave da API do Gemini, usada somente no servidor. |
+| `GEMINI_MODEL` | Modelo do Gemini. O padrão é `gemini-2.5-flash`. |
+
+## Rotas
+
+| Método | Caminho | Resposta |
+| --- | --- | --- |
+| GET | `/` | Mensagem de disponibilidade. |
+| GET | `/editais` | Editais com IDs numéricos em ordem crescente. |
+| GET | `/editais/:id` | Edital encontrado ou 404. |
+| GET | `/materias` | Nomes únicos ordenados, incluindo Matemática, Inglês e Estatística. |
+| POST | `/admin/extrair-edital` | Dados extraídos e normalizados, com metadados. |
+| OPTIONS | Todos os caminhos | Preflight CORS com status 200. |
+
+O CORS permite origem `*`, métodos GET, POST, PUT, DELETE e OPTIONS, e headers `Content-Type` e `Authorization`. Isso atende ao painel em `https://painel-adm-bizzu-concursos.vercel.app` e ao desenvolvimento em `http://localhost:5173`.
+
+## Extração de edital
+
+O painel deve obter um ID token do Firebase Authentication do mesmo projeto e enviar os headers `Authorization: Bearer <idToken>` e `Content-Type: application/json`. O usuário precisa ter o e-mail listado em `ADMIN_EMAILS`.
+
+O corpo JSON aceita os campos abaixo.
+
+| Campo | Tipo | Uso |
+| --- | --- | --- |
+| `texto` | string opcional | Texto do edital ou conteúdo programático. |
+| `pdfBase64` | string opcional | PDF em base64, sem o prefixo `data:application/pdf;base64,`. |
+| `fileName` | string opcional | Nome do arquivo para contexto. |
+| `cargoAlvo` | string opcional | Cargo específico a extrair de um edital com vários cargos. |
+
+Pelo menos `texto` ou `pdfBase64` deve estar preenchido. Ambos podem ser enviados juntos. Quando `cargoAlvo` estiver vazio, a extração seleciona o primeiro cargo do documento.
+
+~~~json
+{
+  "texto": "Órgão Municipal. Cargo Analista. Ensino Superior. Prova em 20/12/2027. Língua Portuguesa: interpretação de textos.",
+  "cargoAlvo": "Analista"
+}
+~~~
+
+A resposta 200 segue o exemplo.
+
+~~~json
+{
+  "orgao": "Órgão Municipal",
+  "cargo": "Analista",
+  "nivel": "Superior",
+  "dataProva": "2027-12-20",
+  "materias": [
+    {
+      "nome": "Língua Portuguesa",
+      "assuntos": ["Interpretação de textos"]
+    }
+  ],
+  "meta": {
+    "modelo": "gemini-2.5-flash",
+    "totalMaterias": 1,
+    "totalAssuntos": 1
+  }
+}
+~~~
+
+O serviço consulta as matérias existentes no Firestore para orientar o Gemini a reutilizar os nomes do catálogo. Normaliza strings, datas e níveis, reúne matérias repetidas e remove assuntos duplicados. Datas ausentes ou inválidas resultam em `""`, e matérias podem ter `assuntos: []`.
+
+O painel pode revisar os dados extraídos e atribuir um `id` inteiro ao salvar os seis campos do edital na coleção `editais`. `meta` serve à conferência da extração. A rota realiza a leitura do catálogo e retorna os dados para revisão.
+
+O parser aceita JSON de até `4.5mb`. O base64 aumenta o tamanho do PDF em aproximadamente um terço, e o limite da infraestrutura da Vercel também se aplica ao corpo completo. A chamada ao Gemini tem timeout de 55 segundos, sujeita ao tempo máximo configurado na função Vercel.
+
+Os erros retornam JSON no formato `{"erro":"mensagem em português"}`.
+
+| HTTP | Situação |
+| --- | --- |
+| 400 | Entrada vazia, tipos incorretos, JSON/base64/PDF inválido ou conteúdo recusado pelo Gemini. |
+| 401 | Token ausente, inválido ou expirado. |
+| 403 | E-mail fora de `ADMIN_EMAILS`. |
+| 413 | Corpo JSON ou conteúdo para o Gemini muito grande. |
+| 422 | Documento bloqueado pelo Gemini. |
+| 429 | Cota do Gemini excedida. |
+| 500 | Configuração ausente/inválida ou falha interna. |
+| 502 | Falha de comunicação, indisponibilidade ou resposta inválida/incompleta do Gemini. |
+| 504 | Timeout da chamada ao Gemini. |
+
+Os logs de erro incluem nome, código, mensagem e stack, com ocultação das credenciais configuradas.
+
+A implementação usa a API REST `generateContent`, saída estruturada e PDF inline conforme a documentação oficial. [Referência generateContent](https://ai.google.dev/api/generate-content), [saída estruturada](https://ai.google.dev/gemini-api/docs/structured-output), [PDFs](https://ai.google.dev/gemini-api/docs/document-processing).
