@@ -8,6 +8,8 @@ Execute `npm install`, copie `.env.example` para `.env` e preencha as variáveis
 
 Na Vercel, cadastre as mesmas variáveis nas configurações do projeto e faça um novo deploy.
 
+Execute `npm test` para verificar o extrator de PDF real e os fluxos HTTP com Firebase/Gemini simulados no Node 24.
+
 | Variável | Uso |
 | --- | --- |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | JSON completo da conta de serviço Firebase. Tem prioridade sobre as variáveis separadas. |
@@ -89,12 +91,21 @@ A resposta 200 segue o exemplo.
   "meta": {
     "modelo": "gemini-2.5-flash",
     "totalMaterias": 1,
-    "totalAssuntos": 1
+    "totalAssuntos": 1,
+    "origemExtracao": "texto"
   }
 }
 ~~~
 
 O serviço consulta as matérias existentes no Firestore para orientar o Gemini a reutilizar os nomes do catálogo. Normaliza strings, datas e níveis, reúne matérias repetidas e remove assuntos duplicados. Datas ausentes ou inválidas resultam em `""`, e matérias podem ter `assuntos: []`.
+
+O painel pode enviar o PDF inteiro. O servidor extrai o texto de todas as páginas com `unpdf`, carregado por `import()` dinâmico no projeto CommonJS. A extração de texto usa o build serverless do PDF.js incluído na biblioteca.
+
+Após limpar espaços, quebras excessivas e cabeçalhos/rodapés repetidos nas bordas, o serviço usa o texto quando houver pelo menos 500 caracteres alfanuméricos. Em caso de erro ou texto insuficiente, envia automaticamente o PDF binário ao Gemini. O campo `meta.origemExtracao` e os logs identificam `pdf-texto`, `pdf-binario` ou `texto`.
+
+Acima de 45.000 caracteres, o recorte exige títulos identificáveis de cronograma e conteúdo programático/objetos de avaliação. Preserva as primeiras cinco páginas e todo o texto desde o primeiro bloco crítico até o fim, incluindo anexos. A identificação anterior de cargos, vagas, escolaridade ou provas antecipa o início desse trecho para preservar suas continuações. Quando os títulos forem incertos, envia o texto limpo completo.
+
+O prompt organiza todos os tópicos como checklist, preservando as matérias, assuntos, leis, artigos e subitens do cargo. Em `RECITATION`, faz uma única nova tentativa com temperatura `0.35` e instruções para normalizar a redação mantendo o conteúdo integral. Se o bloqueio persistir, retorna HTTP 502 com `"O filtro anti-cópia (RECITATION) do Gemini bloqueou a resposta literal deste edital. Tente novamente ou teste com o modelo principal."`.
 
 O painel pode revisar os dados extraídos e atribuir um `id` inteiro ao salvar os seis campos do edital na coleção `editais`. `meta` serve à conferência da extração. A rota realiza a leitura do catálogo e retorna os dados para revisão.
 

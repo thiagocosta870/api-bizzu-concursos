@@ -1,0 +1,88 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { extrairTextoPdf, limparPaginas, selecionarPaginas } = require('../pdfExtractor');
+const { criarPdf } = require('./helpers/pdf');
+
+test('CommonJS carrega unpdf ESM e extrai todas as páginas de um PDF válido', async () => {
+  const paginas = [
+    'ORGAO PUBLICO\nCargo Delegado\n' + 'Conteudo para plano de estudos com leis e conceitos importantes. '.repeat(15),
+    'ANEXO II - CONTEUDO PROGRAMATICO\nFotografia - Composicao\n' + 'Assuntos adicionais da segunda pagina. '.repeat(15),
+  ];
+  const buffer = criarPdf(paginas);
+  const resultado = await extrairTextoPdf(buffer);
+  assert.equal(resultado.origemExtracao, 'pdf-texto');
+  assert.equal(resultado.totalPaginas, 2);
+  assert.equal(resultado.paginasEnviadas, 2);
+  assert.match(resultado.texto, /ORGAO PUBLICO/);
+  assert.match(resultado.texto, /Fotografia - Composicao/);
+  assert.ok(buffer.subarray(0, 5).equals(Buffer.from('%PDF-')));
+});
+
+test('PDF somente com imagem usa o fallback binário', async () => {
+  const resultado = await extrairTextoPdf(criarPdf([''], { imagem: true }));
+  assert.equal(resultado.origemExtracao, 'pdf-binario');
+  assert.equal(resultado.motivoFallback, 'texto-insuficiente');
+});
+
+test('texto insuficiente e buffer inválido usam fallback', async () => {
+  assert.equal((await extrairTextoPdf(criarPdf(['Texto curto']))).origemExtracao, 'pdf-binario');
+  const resultado = await extrairTextoPdf(Buffer.from('buffer invalido'));
+  assert.equal(resultado.origemExtracao, 'pdf-binario');
+  assert.equal(resultado.motivoFallback, 'falha-na-extracao');
+});
+
+test('limpeza remove repetições nas bordas e conserva conteúdo central e primeira ocorrência', () => {
+  const paginas = Array.from({ length: 5 }, (_, indice) =>
+    'CABECALHO IDENTICO\nLinha superior ' + indice + '\nSegunda linha ' + indice +
+    '\nConteudo   importante\nLei 123\nLinha inferior ' + indice + '\nRODAPE IDENTICO\nPagina ' + (indice + 1));
+  const limpas = limparPaginas(paginas);
+  assert.equal(limpas.filter(pagina => pagina.includes('CABECALHO IDENTICO')).length, 1);
+  assert.equal(limpas.filter(pagina => pagina.includes('RODAPE IDENTICO')).length, 1);
+  assert.ok(limpas.every(pagina => pagina.includes('Conteudo importante')));
+  assert.ok(limpas.every(pagina => pagina.includes('Lei 123')));
+  assert.ok(limpas.every(pagina => !/Pagina \d/.test(pagina)));
+});
+
+test('recorte de 90 páginas preserva introdução, cronograma e todos os anexos até o fim', () => {
+  const paginas = Array.from({ length: 90 }, (_, indice) => 'Regras administrativas da etapa ' + indice + '\n' + 'Procedimentos de atendimento. '.repeat(30));
+  paginas[65] = 'ANEXO I - CRONOGRAMA\nData da prova 20/12/2027';
+  paginas[70] = 'ANEXO II - CONTEUDO PROGRAMATICO\nPrimeira disciplina';
+  paginas[89] = 'Ultimo assunto do ultimo anexo';
+  const selecionadas = selecionarPaginas(paginas);
+  for (let indice = 0; indice < 5; indice++) assert.ok(selecionadas.includes(indice));
+  for (let indice = 65; indice < 90; indice++) assert.ok(selecionadas.includes(indice));
+  assert.ok(selecionadas.length < 90);
+
+  paginas[20] = 'CARGOS E DISTRIBUICAO DE PROVAS\nEscolaridade e vagas';
+  const comTabela = selecionarPaginas(paginas);
+  for (let indice = 19; indice < 90; indice++) assert.ok(comTabela.includes(indice));
+});
+
+test('extrator real processa PDF de 90 páginas e conserva o último assunto', async () => {
+  const paginas = Array.from({ length: 90 }, (_, indice) =>
+    Array.from({ length: 20 }, (_, linha) =>
+      'Procedimento administrativo da etapa ' + indice + ' e orientacao ' + linha + '.').join('\n'));
+  paginas[0] = 'ORGAO PCPE\nCARGOS: Delegado\n' + paginas[0];
+  paginas[60] = 'ANEXO I - CRONOGRAMA\nData da prova 20/12/2027\n' + paginas[60];
+  paginas[70] = 'ANEXO II - CONTEUDO PROGRAMATICO\n' + paginas[70];
+  paginas[89] = 'Ultimo assunto de Direito Penal\n' + paginas[89];
+  const resultado = await extrairTextoPdf(criarPdf(paginas));
+  assert.equal(resultado.origemExtracao, 'pdf-texto');
+  assert.equal(resultado.totalPaginas, 90);
+  assert.ok(resultado.caracteresOriginais > 45000);
+  assert.ok(resultado.paginasEnviadas < 90);
+  assert.match(resultado.texto, /CARGOS: Delegado/);
+  assert.match(resultado.texto, /Data da prova 20\/12\/2027/);
+  assert.match(resultado.texto, /Ultimo assunto de Direito Penal/);
+  assert.match(resultado.texto, /\[Página 90\]/);
+});
+
+test('blocos ausentes ou referências de sumário incertas preservam texto completo', () => {
+  const paginas = Array.from({ length: 60 }, () => 'Texto administrativo. '.repeat(100));
+  assert.equal(selecionarPaginas(paginas).length, 60);
+  paginas[40] = 'ANEXO II - CONTEUDO PROGRAMATICO';
+  assert.equal(selecionarPaginas(paginas).length, 60);
+  paginas[10] = 'CRONOGRAMA ........ 50';
+  assert.equal(selecionarPaginas(paginas).length, 60);
+  assert.deepEqual(selecionarPaginas(['Conteudo curto']), [0]);
+});

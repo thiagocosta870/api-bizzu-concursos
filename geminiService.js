@@ -1,4 +1,5 @@
 const { listarEditais } = require('./editais');
+const { extrairTextoPdf } = require('./pdfExtractor');
 
 const responseSchema = {
   type: 'OBJECT',
@@ -113,7 +114,7 @@ function validarEntrada(body) {
   return entrada;
 }
 
-function normalizarResultado(dados, catalogo, modelo) {
+function normalizarResultado(dados, catalogo, modelo, origemExtracao) {
   if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
     throw falha(502, 'O Gemini retornou um edital em formato inválido. Tente novamente.');
   }
@@ -156,6 +157,7 @@ function normalizarResultado(dados, catalogo, modelo) {
       modelo,
       totalMaterias: materias.length,
       totalAssuntos: materias.reduce((total, materia) => total + materia.assuntos.length, 0),
+      origemExtracao,
     },
   };
 }
@@ -205,6 +207,19 @@ async function extrairEdital(body) {
   const editais = await listarEditais();
   const catalogo = Array.from(new Set(editais.flatMap(edital =>
     edital.materias.map(materia => materia.nome).filter(nome => nome.trim())))).sort();
+  let origemExtracao = 'texto';
+  let textoEntrada = entrada.texto;
+  if (entrada.pdfBase64) {
+    const pdf = await extrairTextoPdf(Buffer.from(entrada.pdfBase64, 'base64'));
+    origemExtracao = pdf.origemExtracao;
+    textoEntrada = [entrada.texto, pdf.texto].filter(Boolean).join('\n\n');
+    console.info('Preparação do PDF para extração:', {
+      origemExtracao, totalPaginas: pdf.totalPaginas, paginasEnviadas: pdf.paginasEnviadas,
+      caracteresOriginais: pdf.caracteresOriginais, motivoFallback: pdf.motivoFallback,
+    });
+  } else {
+    console.info('Origem da extração do edital:', { origemExtracao });
+  }
 
   const instrucoes = [
     'Extraia os dados de um edital de concurso usando somente as informações do documento.',
@@ -234,6 +249,9 @@ async function extrairEdital(body) {
     'inclusive Português e Língua Portuguesa. Crie outro nome somente quando não houver equivalente.',
     'Catálogo de matérias existentes: ' + JSON.stringify(catalogo),
     'Separe claramente cada matéria e divida o conteúdo programático em assuntos limpos.',
+    'Organize o conteúdo como checklist de estudo, decompondo blocos longos em itens claros e normalizados.',
+    'Garanta cobertura integral de todas as matérias, assuntos, leis, artigos, conceitos e subitens do cargo, sem omitir tópicos.',
+    'Normalize a redação e os conectivos sem reproduzir parágrafos contínuos idênticos de forma literal.',
     'Quando houver subitens sob um tópico numerado ou título pai, preserve a hierarquia em cada assunto usando o título pai como prefixo.',
     'Exemplo: "4. Fotografia" com "4.2. Composição" deve resultar em "Fotografia - Composição".',
     'Use " - " entre títulos pais e subitens, removendo dois-pontos finais dos títulos antes de concatenar, sem duplicar dois-pontos.',
@@ -244,9 +262,9 @@ async function extrairEdital(body) {
     'Padronize nivel como Fundamental, Médio, Técnico ou Superior quando aplicável.',
   ].join('\n');
   const parts = [{ text: JSON.stringify({
-    texto: entrada.texto, fileName: entrada.fileName, cargoAlvo: entrada.cargoAlvo,
+    texto: textoEntrada, fileName: entrada.fileName, cargoAlvo: entrada.cargoAlvo,
   }) }];
-  if (entrada.pdfBase64) parts.push({
+  if (origemExtracao === 'pdf-binario') parts.push({
     inlineData: { mimeType: 'application/pdf', data: entrada.pdfBase64 },
   });
   const conteudo = {
@@ -264,13 +282,25 @@ async function extrairEdital(body) {
   let resposta;
   let corpo;
   try {
-    // As duas tentativas compartilham o mesmo limite de tempo da extração.
+    // As tentativas compartilham o mesmo limite de tempo da extração.
     const signal = AbortSignal.timeout(55000);
     ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
     const mensagem = textoLimpo(corpo?.error?.message);
     if (resposta.status === 400 && /thinking/i.test(mensagem) &&
         /not supported|does not support|unsupported|unknown|unrecognized|not allowed|invalid|must be|should be|range|cannot|only supported/i.test(mensagem)) {
       delete conteudo.generationConfig.thinkingConfig;
+      ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+    }
+    if (resposta.ok && !corpo?.promptFeedback?.blockReason &&
+        corpo?.candidates?.[0]?.finishReason === 'RECITATION') {
+      console.info('Nova tentativa de organização do edital:', { modelo, origemExtracao, finishReason: 'RECITATION' });
+      conteudo.generationConfig.temperature = 0.35;
+      conteudo.systemInstruction.parts.push({
+        text: 'Organize um plano de estudos estruturado a partir deste documento público fornecido pelo usuário. ' +
+          'Normalize a redação dos tópicos em itens de checklist, quebrando frases longas e ajustando conectivos e pontuação. ' +
+          'Preserve integralmente todos os assuntos, nomes de leis, artigos, conceitos e subitens do cargo, com os prefixos dos tópicos pais. ' +
+          'Produza tópicos de estudo com redação normalizada, evitando copiar parágrafos contínuos literalmente.',
+      });
       ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
     }
   } catch (error) {
@@ -288,6 +318,7 @@ async function extrairEdital(body) {
     .filter(part => part && !part.thought && typeof part.text === 'string').map(part => part.text).join('');
   const diagnostico = {
     modelo,
+    origemExtracao,
     finishReason: candidato?.finishReason ?? null,
     usageMetadata: {
       promptTokenCount: corpo?.usageMetadata?.promptTokenCount ?? null,
@@ -298,6 +329,10 @@ async function extrairEdital(body) {
   };
   if (corpo?.promptFeedback?.blockReason || candidato?.finishReason === 'SAFETY') {
     throw falha(422, 'O Gemini bloqueou a análise deste documento.', 'GEMINI_BLOQUEIO', diagnostico);
+  }
+  if (candidato?.finishReason === 'RECITATION') {
+    throw falha(502, 'O filtro anti-cópia (RECITATION) do Gemini bloqueou a resposta literal deste edital. Tente novamente ou teste com o modelo principal.',
+      'RECITATION', diagnostico);
   }
   if (candidato?.finishReason === 'MAX_TOKENS') {
     throw falha(502, 'A extração do Gemini atingiu o limite de saída. Envie apenas as páginas do conteúdo programático do cargo e do cronograma ou cole o texto dessas seções.',
@@ -329,7 +364,7 @@ async function extrairEdital(body) {
       'CARGO_NAO_ENCONTRADO'), { cargosDisponiveis });
   }
   dados.cargo = correspondencias[0];
-  return normalizarResultado(dados, catalogo, modelo);
+  return normalizarResultado(dados, catalogo, modelo, origemExtracao);
 }
 
 module.exports = { extrairEdital };

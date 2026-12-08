@@ -1,0 +1,227 @@
+const { test, before, beforeEach, after, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { criarPdf } = require('./helpers/pdf');
+
+const fetchOriginal = global.fetch;
+const infoOriginal = console.info;
+const errorOriginal = console.error;
+const variaveis = ['GEMINI_API_KEY', 'GEMINI_MODEL', 'ADMIN_EMAILS'];
+const ambienteOriginal = Object.fromEntries(variaveis.map(nome => [nome, process.env[nome]]));
+const dados = {
+  cargoEncontrado: true,
+  cargosDisponiveis: ['01 - DELEGADO'],
+  orgao: 'PC-PE',
+  cargo: 'Delegado',
+  nivel: 'Superior',
+  dataProva: '',
+  materias: [{ nome: 'Direito Penal', assuntos: ['Crimes - Conceitos', 'Crimes - Classificacao'] }],
+};
+let server;
+let respostas;
+let chamadas;
+let logs;
+
+function resposta(finishReason = 'STOP', resultado = dados) {
+  return {
+    status: 200,
+    corpo: {
+      usageMetadata: { promptTokenCount: 10000, candidatesTokenCount: 5000, thoughtsTokenCount: 1024 },
+      candidates: [{ finishReason, content: { parts: [{ text: JSON.stringify(resultado) }] } }],
+    },
+  };
+}
+
+async function enviar(sequencia, body = { texto: 'Edital publico', cargoAlvo: 'Delegado' }) {
+  respostas = sequencia;
+  const res = await fetchOriginal('http://127.0.0.1:' + server.address().port + '/admin/extrair-edital', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin' },
+    body: JSON.stringify(body),
+  });
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  return { status: res.status, body: await res.json() };
+}
+
+before(async () => {
+  process.env.GEMINI_API_KEY = 'CHAVE_SECRETA_DE_TESTE';
+  process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+  process.env.ADMIN_EMAILS = 'admin@example.com';
+  const firebase = require('../firebaseAdmin');
+  firebase.obterAuth = () => ({ verifyIdToken: async () => ({ email: 'admin@example.com' }) });
+  firebase.obterFirestore = () => ({ collection: () => ({ get: async () => ({ docs: [] }) }) });
+  console.info = (...args) => logs.push(args);
+  console.error = (...args) => logs.push(args);
+  global.fetch = async (url, opcoes) => {
+    assert.ok(url.startsWith('https://generativelanguage.googleapis.com/'));
+    chamadas.push({ conteudo: JSON.parse(opcoes.body), signal: opcoes.signal });
+    const item = respostas.shift();
+    assert.ok(item, 'Chamada adicional inesperada ao Gemini');
+    return { ok: item.status === 200, status: item.status, json: async () => item.corpo };
+  };
+  server = require('../index').listen(0, '127.0.0.1');
+  await once(server, 'listening');
+});
+
+beforeEach(() => {
+  respostas = [];
+  chamadas = [];
+  logs = [];
+});
+
+afterEach(() => {
+  assert.equal(respostas.length, 0);
+  assert.ok(!JSON.stringify(logs).includes('CHAVE_SECRETA_DE_TESTE'));
+});
+
+after(async () => {
+  global.fetch = fetchOriginal;
+  console.info = infoOriginal;
+  console.error = errorOriginal;
+  for (const nome of variaveis) {
+    if (ambienteOriginal[nome] === undefined) delete process.env[nome];
+    else process.env[nome] = ambienteOriginal[nome];
+  }
+  if (server) await new Promise(resolve => server.close(resolve));
+});
+
+test('texto retorna o contrato de sucesso com origemExtracao e checklist completo', async () => {
+  const resultado = await enviar([resposta()]);
+  assert.equal(resultado.status, 200);
+  assert.deepEqual(Object.keys(resultado.body), ['orgao', 'cargo', 'nivel', 'dataProva', 'materias', 'meta']);
+  assert.deepEqual(resultado.body.meta, {
+    modelo: 'gemini-2.5-flash', totalMaterias: 1, totalAssuntos: 2, origemExtracao: 'texto',
+  });
+  assert.deepEqual(resultado.body.materias, dados.materias);
+  const config = chamadas[0].conteudo.generationConfig;
+  assert.equal(config.maxOutputTokens, 32768);
+  assert.equal(config.temperature, 0.1);
+  assert.equal(config.thinkingConfig.thinkingBudget, 1024);
+  assert.match(chamadas[0].conteudo.systemInstruction.parts[0].text, /cobertura integral/);
+  assert.ok(logs.some(([, detalhe]) => detalhe?.origemExtracao === 'texto'));
+});
+
+test('PDF textual inteiro é extraído no Node e combinado ao texto colado', async () => {
+  const pdf = criarPdf([
+    'ORGAO PCPE\n' + 'Conteudo relevante para o plano de estudos. '.repeat(20),
+    'ANEXO II - CONTEUDO PROGRAMATICO\nUltima disciplina\n' + 'Assuntos especificos. '.repeat(20),
+  ]);
+  const resultado = await enviar([resposta('RECITATION'), resposta()], {
+    texto: 'Contexto adicional do admin', pdfBase64: pdf.toString('base64'), cargoAlvo: 'Delegado',
+  });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.meta.origemExtracao, 'pdf-texto');
+  const parts = chamadas[0].conteudo.contents[0].parts;
+  assert.equal(parts.length, 1);
+  assert.deepEqual(chamadas[1].conteudo.contents, chamadas[0].conteudo.contents);
+  const texto = JSON.parse(parts[0].text).texto;
+  assert.match(texto, /Contexto adicional do admin/);
+  assert.match(texto, /ORGAO PCPE/);
+  assert.match(texto, /Ultima disciplina/);
+  assert.ok(logs.some(([, detalhe]) => detalhe?.origemExtracao === 'pdf-texto'));
+});
+
+test('PDF com imagem e PDF corrompido mantêm envio inlineData', async () => {
+  for (const pdf of [criarPdf([''], { imagem: true }), Buffer.from('%PDF-1.7\narquivo corrompido')]) {
+    const pdfBase64 = pdf.toString('base64');
+    const resultado = await enviar([resposta()], { pdfBase64, cargoAlvo: 'Delegado' });
+    assert.equal(resultado.status, 200);
+    assert.equal(resultado.body.meta.origemExtracao, 'pdf-binario');
+    assert.deepEqual(chamadas.at(-1).conteudo.contents[0].parts[1], {
+      inlineData: { mimeType: 'application/pdf', data: pdfBase64 },
+    });
+  }
+});
+
+test('RECITATION faz um retry a 0.35 com instrução de normalização e mesmo documento', async () => {
+  const resultado = await enviar([resposta('RECITATION'), resposta()]);
+  assert.equal(resultado.status, 200);
+  assert.equal(chamadas.length, 2);
+  const [primeira, segunda] = chamadas;
+  assert.equal(primeira.conteudo.generationConfig.temperature, 0.1);
+  assert.equal(segunda.conteudo.generationConfig.temperature, 0.35);
+  assert.equal(segunda.conteudo.generationConfig.maxOutputTokens, 32768);
+  assert.equal(primeira.signal, segunda.signal);
+  assert.deepEqual(segunda.conteudo.contents, primeira.conteudo.contents);
+  assert.equal(segunda.conteudo.systemInstruction.parts.length, 2);
+  assert.match(segunda.conteudo.systemInstruction.parts[1].text, /documento público fornecido pelo usuário/);
+  assert.match(segunda.conteudo.systemInstruction.parts[1].text, /nomes de leis, artigos, conceitos e subitens/);
+});
+
+test('RECITATION repetido retorna a mensagem específica e diagnósticos', async () => {
+  const resultado = await enviar([resposta('RECITATION'), resposta('RECITATION')]);
+  assert.deepEqual(resultado, {
+    status: 502,
+    body: { erro: 'O filtro anti-cópia (RECITATION) do Gemini bloqueou a resposta literal deste edital. Tente novamente ou teste com o modelo principal.' },
+  });
+  assert.equal(chamadas.length, 2);
+  const erro = logs.find(([, detalhe]) => detalhe?.code === 'RECITATION');
+  const diagnostico = JSON.parse(erro[1].detalhes);
+  assert.equal(diagnostico.finishReason, 'RECITATION');
+  assert.equal(diagnostico.origemExtracao, 'texto');
+  assert.equal(diagnostico.usageMetadata.thoughtsTokenCount, 1024);
+});
+
+test('fallback thinkingConfig e retry RECITATION compõem no máximo três chamadas', async () => {
+  const resultado = await enviar([
+    { status: 400, corpo: { error: { message: 'thinkingConfig is not supported' } } },
+    resposta('RECITATION'),
+    resposta(),
+  ]);
+  assert.equal(resultado.status, 200);
+  assert.equal(chamadas.length, 3);
+  assert.ok(!Object.hasOwn(chamadas[1].conteudo.generationConfig, 'thinkingConfig'));
+  assert.ok(!Object.hasOwn(chamadas[2].conteudo.generationConfig, 'thinkingConfig'));
+  assert.equal(chamadas[2].conteudo.generationConfig.temperature, 0.35);
+  assert.equal(chamadas[0].signal, chamadas[2].signal);
+});
+
+test('retry mantém PDF binário quando a extração local é insuficiente', async () => {
+  const pdfBase64 = criarPdf([''], { imagem: true }).toString('base64');
+  const resultado = await enviar([resposta('RECITATION'), resposta()], { pdfBase64, cargoAlvo: 'Delegado' });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.meta.origemExtracao, 'pdf-binario');
+  assert.deepEqual(chamadas[0].conteudo.contents, chamadas[1].conteudo.contents);
+  assert.equal(chamadas[1].conteudo.contents[0].parts[1].inlineData.data, pdfBase64);
+});
+
+test('cargo ausente mantém exatamente o erro estruturado existente', async () => {
+  const resultado = await enviar([resposta('STOP', {
+    ...dados, cargoEncontrado: false, cargosDisponiveis: ['02 - PROCURADOR', '01 - DELEGADO'],
+  })], { texto: 'Edital', cargoAlvo: 'Medico' });
+  assert.deepEqual(resultado, {
+    status: 422,
+    body: {
+      erro: 'O cargo informado não foi encontrado de forma exata neste edital.',
+      codigo: 'CARGO_NAO_ENCONTRADO', cargosDisponiveis: ['Delegado', 'Procurador'],
+    },
+  });
+});
+
+test('RECITATION seguido de cota excedida retorna erro de cota', async () => {
+  const resultado = await enviar([
+    resposta('RECITATION'), { status: 429, corpo: { error: { message: 'Quota exceeded' } } },
+  ]);
+  assert.equal(resultado.status, 429);
+  assert.deepEqual(Object.keys(resultado.body), ['erro']);
+  assert.equal(chamadas.length, 2);
+});
+
+test('outros motivos de interrupção não acionam o retry RECITATION', async () => {
+  for (const [motivo, status] of [['MAX_TOKENS', 502], ['SAFETY', 422], ['OTHER', 502]]) {
+    const inicio = chamadas.length;
+    const resultado = await enviar([resposta(motivo)]);
+    assert.equal(resultado.status, status);
+    assert.equal(chamadas.length, inicio + 1);
+  }
+});
+
+test('bloqueio do prompt e JSON inválido preservam os erros sem retry', async () => {
+  const bloqueio = resposta('RECITATION');
+  bloqueio.corpo.promptFeedback = { blockReason: 'SAFETY' };
+  assert.equal((await enviar([bloqueio])).status, 422);
+  const invalido = resposta();
+  invalido.corpo.candidates[0].content.parts[0].text = '{"orgao":';
+  assert.equal((await enviar([invalido])).status, 502);
+  assert.equal(chamadas.length, 2);
+});
