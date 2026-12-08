@@ -86,6 +86,13 @@ app.use((error, req, res, next) => {
     if (error.type === 'entity.parse.failed') {
       return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
     }
+    if (error.code === 'CARGO_NAO_ENCONTRADO') {
+      return res.status(422).json({
+        erro: error.mensagemPublica,
+        codigo: 'CARGO_NAO_ENCONTRADO',
+        cargosDisponiveis: error.cargosDisponiveis,
+      });
+    }
     return res.status(error.status || 500).json({
       erro: error.mensagemPublica || 'Falha ao extrair o edital. Tente novamente.',
     });

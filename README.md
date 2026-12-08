@@ -46,7 +46,22 @@ O corpo JSON aceita os campos abaixo.
 
 Pelo menos `texto` ou `pdfBase64` deve estar preenchido. Ambos podem ser enviados juntos. `cargoAlvo` é obrigatório e recebe `trim()` antes da extração. Sua ausência ou um valor vazio retorna HTTP 400 com `{"erro":"Informe o cargo específico do edital antes de processar."}`.
 
-O prompt orienta a selecionar os Conhecimentos Gerais do nível/grupo do cargo solicitado e seus Conhecimentos Específicos. Se o cargo não for encontrado ou for ambíguo, a API retorna HTTP 422 com os cargos disponíveis na mensagem `erro`. O sinalizador `cargoEncontrado` e a lista `cargosDisponiveis` fazem parte da resposta interna solicitada ao Gemini.
+O prompt orienta a selecionar os Conhecimentos Gerais do nível/grupo do cargo solicitado e seus Conhecimentos Específicos. O Gemini retorna os cargos disponíveis para conferência pelo serviço. O prompt e a normalização em Node removem códigos numéricos e prefixos de tabela, ajustam as iniciais e os espaços, e usam `Cargo/Especialidade` quando houver especialidade, ou somente `Cargo` quando não houver. A lista é deduplicada e ordenada alfabeticamente.
+
+Diferenças de maiúsculas/minúsculas, acentos, plural simples e hífen no lugar de barra são aceitas quando identificam um único cargo. Entradas genéricas que correspondem a várias especialidades são rejeitadas. O campo `cargo` da resposta de sucesso contém o nome padronizado do cargo selecionado.
+
+Se o cargo não for encontrado ou for ambíguo, a API retorna HTTP 422 com a estrutura abaixo. Quando nenhum cargo puder ser identificado no documento, `cargosDisponiveis` será `[]`.
+
+~~~json
+{
+  "erro": "O cargo informado não foi encontrado de forma exata neste edital.",
+  "codigo": "CARGO_NAO_ENCONTRADO",
+  "cargosDisponiveis": [
+    "Analista Legislativo/Produtor Multimídia",
+    "Técnico Legislativo/Administrativa"
+  ]
+}
+~~~
 
 Subitens mantêm o tópico pai como prefixo, por exemplo `Fotografia - Composição`. As instruções orientam a preservar essa hierarquia ao remover a numeração e a usar ` - ` como separador.
 
@@ -93,7 +108,7 @@ Os erros retornam JSON no formato `{"erro":"mensagem em português"}`.
 | 401 | Token ausente, inválido ou expirado. |
 | 403 | E-mail fora de `ADMIN_EMAILS`. |
 | 413 | Corpo JSON ou conteúdo para o Gemini muito grande. |
-| 422 | Cargo não encontrado ou ambíguo, com os cargos disponíveis na mensagem de erro, ou documento bloqueado pelo Gemini. |
+| 422 | Cargo não encontrado ou ambíguo, com `codigo` e `cargosDisponiveis` estruturados, ou documento bloqueado pelo Gemini. |
 | 429 | Cota do Gemini excedida. |
 | 500 | Configuração ausente/inválida ou falha interna. |
 | 502 | Falha de comunicação, indisponibilidade ou resposta inválida/incompleta do Gemini. |
