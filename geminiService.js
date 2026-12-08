@@ -180,6 +180,23 @@ function erroGemini(status, corpo) {
   return falha(502, 'O Gemini está indisponível. Tente novamente em instantes.', code, detalhes);
 }
 
+async function solicitarGemini(modelo, apiKey, conteudo, signal) {
+  const resposta = await fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(modelo) + ':generateContent',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(conteudo),
+      signal,
+    },
+  );
+  const corpo = await resposta.json().catch(error => {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  });
+  return { resposta, corpo };
+}
+
 async function extrairEdital(body) {
   const entrada = validarEntrada(body);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -232,27 +249,30 @@ async function extrairEdital(body) {
   if (entrada.pdfBase64) parts.push({
     inlineData: { mimeType: 'application/pdf', data: entrada.pdfBase64 },
   });
+  const conteudo = {
+    systemInstruction: { parts: [{ text: instrucoes }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema,
+      maxOutputTokens: 32768,
+      thinkingConfig: { thinkingBudget: 1024 },
+    },
+  };
 
   let resposta;
   let corpo;
   try {
-    resposta = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(modelo) + ':generateContent',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: instrucoes }] },
-          contents: [{ role: 'user', parts }],
-          generationConfig: { temperature: 0.1, responseMimeType: 'application/json', responseSchema },
-        }),
-        signal: AbortSignal.timeout(55000),
-      },
-    );
-    corpo = await resposta.json().catch(error => {
-      if (error instanceof SyntaxError) return null;
-      throw error;
-    });
+    // As duas tentativas compartilham o mesmo limite de tempo da extração.
+    const signal = AbortSignal.timeout(55000);
+    ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+    const mensagem = textoLimpo(corpo?.error?.message);
+    if (resposta.status === 400 && /thinking/i.test(mensagem) &&
+        /not supported|does not support|unsupported|unknown|unrecognized|not allowed|invalid|must be|should be|range|cannot|only supported/i.test(mensagem)) {
+      delete conteudo.generationConfig.thinkingConfig;
+      ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+    }
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
@@ -263,21 +283,35 @@ async function extrairEdital(body) {
   }
   if (!resposta.ok) throw erroGemini(resposta.status, corpo);
   const candidato = corpo?.candidates?.[0];
-  if (corpo?.promptFeedback?.blockReason || candidato?.finishReason === 'SAFETY') {
-    throw falha(422, 'O Gemini bloqueou a análise deste documento.', 'GEMINI_BLOQUEIO');
-  }
-  if (candidato?.finishReason && candidato.finishReason !== 'STOP') {
-    throw falha(502, 'A extração do Gemini ficou incompleta. Reduza o conteúdo e tente novamente.',
-      candidato.finishReason);
-  }
   const partes = candidato?.content?.parts;
   const texto = (Array.isArray(partes) ? partes : [])
     .filter(part => part && !part.thought && typeof part.text === 'string').map(part => part.text).join('');
+  const diagnostico = {
+    modelo,
+    finishReason: candidato?.finishReason ?? null,
+    usageMetadata: {
+      promptTokenCount: corpo?.usageMetadata?.promptTokenCount ?? null,
+      candidatesTokenCount: corpo?.usageMetadata?.candidatesTokenCount ?? null,
+      thoughtsTokenCount: corpo?.usageMetadata?.thoughtsTokenCount ?? null,
+    },
+    tamanhoTextoRetornado: texto.length,
+  };
+  if (corpo?.promptFeedback?.blockReason || candidato?.finishReason === 'SAFETY') {
+    throw falha(422, 'O Gemini bloqueou a análise deste documento.', 'GEMINI_BLOQUEIO', diagnostico);
+  }
+  if (candidato?.finishReason === 'MAX_TOKENS') {
+    throw falha(502, 'A extração do Gemini atingiu o limite de saída. Envie apenas as páginas do conteúdo programático do cargo e do cronograma ou cole o texto dessas seções.',
+      'MAX_TOKENS', diagnostico);
+  }
+  if (candidato?.finishReason && candidato.finishReason !== 'STOP') {
+    throw falha(502, 'A extração do Gemini ficou incompleta. Reduza o conteúdo e tente novamente.',
+      candidato.finishReason, diagnostico);
+  }
   let dados;
   try {
     dados = JSON.parse(texto);
   } catch {
-    throw falha(502, 'O Gemini retornou JSON inválido. Tente novamente.', 'GEMINI_JSON_INVALIDO');
+    throw falha(502, 'O Gemini retornou JSON inválido. Tente novamente.', 'GEMINI_JSON_INVALIDO', diagnostico);
   }
   if (typeof dados?.cargoEncontrado !== 'boolean' || !Array.isArray(dados?.cargosDisponiveis) ||
       !dados.cargosDisponiveis.every(cargo => typeof cargo === 'string')) {
