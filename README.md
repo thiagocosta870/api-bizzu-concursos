@@ -42,9 +42,13 @@ O corpo JSON aceita os campos abaixo.
 | `texto` | string opcional | Texto do edital ou conteúdo programático. |
 | `pdfBase64` | string opcional | PDF em base64, sem o prefixo `data:application/pdf;base64,`. |
 | `fileName` | string opcional | Nome do arquivo para contexto. |
-| `cargoAlvo` | string opcional | Cargo específico a extrair de um edital com vários cargos. |
+| `cargoAlvo` | string obrigatória | Cargo específico cujas matérias e assuntos serão extraídos. |
 
-Pelo menos `texto` ou `pdfBase64` deve estar preenchido. Ambos podem ser enviados juntos. Quando `cargoAlvo` estiver vazio, a extração seleciona o primeiro cargo do documento.
+Pelo menos `texto` ou `pdfBase64` deve estar preenchido. Ambos podem ser enviados juntos. `cargoAlvo` é obrigatório e recebe `trim()` antes da extração. Sua ausência ou um valor vazio retorna HTTP 400 com `{"erro":"Informe o cargo específico do edital antes de processar."}`.
+
+O prompt orienta a selecionar os Conhecimentos Gerais do nível/grupo do cargo solicitado e seus Conhecimentos Específicos. Se o cargo não for encontrado ou for ambíguo, a API retorna HTTP 422 com os cargos disponíveis na mensagem `erro`. O sinalizador `cargoEncontrado` e a lista `cargosDisponiveis` fazem parte da resposta interna solicitada ao Gemini.
+
+Subitens mantêm o tópico pai como prefixo, por exemplo `Fotografia - Composição`. As instruções orientam a preservar essa hierarquia ao remover a numeração e a usar ` - ` como separador.
 
 ~~~json
 {
@@ -89,7 +93,7 @@ Os erros retornam JSON no formato `{"erro":"mensagem em português"}`.
 | 401 | Token ausente, inválido ou expirado. |
 | 403 | E-mail fora de `ADMIN_EMAILS`. |
 | 413 | Corpo JSON ou conteúdo para o Gemini muito grande. |
-| 422 | Documento bloqueado pelo Gemini. |
+| 422 | Cargo não encontrado ou ambíguo, com os cargos disponíveis na mensagem de erro, ou documento bloqueado pelo Gemini. |
 | 429 | Cota do Gemini excedida. |
 | 500 | Configuração ausente/inválida ou falha interna. |
 | 502 | Falha de comunicação, indisponibilidade ou resposta inválida/incompleta do Gemini. |
