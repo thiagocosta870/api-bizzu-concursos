@@ -56,6 +56,11 @@ function obterAuth() {
   return admin.auth();
 }
 
+function obterMessaging() {
+  inicializarFirebase();
+  return admin.messaging();
+}
+
 function obterFirestore() {
   if (firestore) return firestore;
   inicializarFirebase();
@@ -65,4 +70,4 @@ function obterFirestore() {
   return firestore;
 }
 
-module.exports = { obterFirestore, obterAuth };
+module.exports = { obterFirestore, obterAuth, obterMessaging };

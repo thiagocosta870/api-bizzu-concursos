@@ -20,6 +20,7 @@ async function verificarAdmin(req, res, next) {
   if (!email || !emailsAdmin.includes(email)) {
     return res.status(403).json({ erro: 'Acesso permitido apenas para administradores.' });
   }
+  req.admin = { uid: usuario.uid || '', email };
   next();
 }
 

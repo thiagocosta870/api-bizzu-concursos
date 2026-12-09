@@ -128,3 +128,38 @@ Os erros retornam JSON no formato `{"erro":"mensagem em português"}`.
 Os logs de erro incluem nome, código, mensagem e stack, com ocultação das credenciais configuradas.
 
 A implementação usa a API REST `generateContent`, saída estruturada e PDF inline conforme a documentação oficial. [Referência generateContent](https://ai.google.dev/api/generate-content), [saída estruturada](https://ai.google.dev/gemini-api/docs/structured-output), [PDFs](https://ai.google.dev/gemini-api/docs/document-processing).
+
+## Notificações push de administrador
+
+As três rotas abaixo usam o mesmo token Bearer Firebase e a lista `ADMIN_EMAILS` da extração de editais.
+
+| Método | Caminho | Resposta 200 |
+| --- | --- | --- |
+| GET | `/admin/notificacoes` | `{ notificacoes: [...], resumo: { totalDisparos, sucessos, falhas } }`. Os últimos 50 registros aparecem por `criadoEm` decrescente. O resumo considera todo o histórico. |
+| POST | `/admin/notificacoes/preview-destinatarios` | `{ totalDestinatarios, totalTokens, concursoNome?, usuarioNome?, usuarioEmail? }`. |
+| POST | `/admin/notificacoes/enviar` | `{ notificacao: {...}, resumo: { totalDestinatarios, totalTokens, sucessos, falhas } }`. |
+
+A prévia recebe `{ tipoAlvo, concursoId?, usuarioId? }`. `tipoAlvo` aceita `todos`, `concurso` ou `usuario`. `concursoId` é obrigatório para concurso, e `usuarioId` é obrigatório para usuário. IDs numéricos de concursos são convertidos para strings ao acessar os documentos.
+
+O envio recebe os mesmos campos de público, além de `titulo` obrigatório com até 100 caracteres, `mensagem` obrigatória com até 300 caracteres, `rotaApp` opcional e `dadosExtras` como objeto JSON opcional.
+
+~~~json
+{
+  "titulo": "Novo conteúdo disponível",
+  "mensagem": "Confira as atualizações do seu concurso.",
+  "tipoAlvo": "concurso",
+  "concursoId": "14",
+  "rotaApp": "/editais/14",
+  "dadosExtras": { "origem": "painel-admin" }
+}
+~~~
+
+O público usa a coleção raiz `usuarios`. Para concursos, o serviço carrega o edital oficial em `editais/{concursoId}` e consulta `collectionGroup("concursos").get()`. Aceita correspondência por ID do documento, `id` ou `editalId`, ou pelo nome do concurso do usuário comparado a `orgao`/`nome` e pelo cargo do edital quando preenchido. A comparação de nomes e cargos ignora caixa, acentos e espaços extras.
+
+`totalDestinatarios` conta os usuários encontrados, incluindo os que estão sem token. `totalTokens` conta os tokens únicos extraídos de `fcmToken` e do array opcional `fcmTokens`. A prévia pode retornar zero tokens. O envio nesse caso retorna HTTP 400 com `{"erro":"Nenhum dispositivo com token FCM ativo foi encontrado para esse público."}`. Usuário ou edital oficial ausente retorna 404.
+
+O serviço usa `sendEachForMulticast` em lotes de até 500 tokens. `data` contém `tipoAlvo`, `concursoId`, `rotaApp` e `notificacaoId`, com todos os valores em string. Os dados extras também são convertidos para strings, com objetos/arrays serializados em JSON. Os quatro campos de controle prevalecem sobre dados extras de mesmo nome. Chaves reservadas do FCM são rejeitadas com 400.
+
+O histórico em `notificacoes_admin` guarda os dados do disparo, os contadores e o e-mail autenticado em `enviadoPor`. O registro é criado antes do primeiro lote e atualizado após cada lote. `status` assume `enviando`, `concluido` ou `interrompido`. `criadoEm` usa timestamp do servidor no Firestore e é retornado como data ISO na API. `sucessos` contabiliza aceitação pelo FCM. Falhas são agregadas por código nos logs.
+
+Se uma falha de persistência interromper um envio parcial, a API retorna 500 com o ID do registro para conferência no histórico antes de reenviar. Os testes de notificações rodam com `npm test` usando Firestore e FCM simulados.
