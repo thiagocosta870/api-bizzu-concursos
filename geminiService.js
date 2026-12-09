@@ -390,10 +390,10 @@ const schemaCargos = {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
-        required: ['nome', 'nivel'],
+        required: ['nome'],
         properties: {
           nome: { type: 'STRING' },
-          nivel: { type: 'STRING', enum: ['Fundamental', 'Médio', 'Técnico', 'Superior', ''] },
+          nivel: { type: 'STRING', nullable: true, enum: ['Fundamental', 'Médio', 'Técnico', 'Superior'] },
         },
       },
     },
@@ -455,11 +455,17 @@ function validarEntradaCargos(body) {
   return entrada;
 }
 
+function normalizarNivelCargo(valor) {
+  const nivel = textoLimpo(valor);
+  return chaveNome(nivel) === 'nao informado' ? '' : nivel;
+}
+
 function validarResultadoCargos(dados) {
   const niveis = new Set(['Fundamental', 'Médio', 'Técnico', 'Superior', '']);
   if (!dados || typeof dados.orgao !== 'string' || !Array.isArray(dados.cargos) ||
       !dados.cargos.every(cargo => cargo && typeof cargo.nome === 'string' &&
-        cargo.nome.trim() && typeof cargo.nivel === 'string' && niveis.has(cargo.nivel))) {
+        cargo.nome.trim() && (cargo.nivel == null || typeof cargo.nivel === 'string') &&
+        niveis.has(normalizarNivelCargo(cargo.nivel)))) {
     throw falha(502, 'O Gemini retornou uma lista de cargos inválida. Tente novamente.', 'GEMINI_CARGOS_INVALIDOS');
   }
   const nomes = new Map();
@@ -467,8 +473,9 @@ function validarResultadoCargos(dados) {
     const nome = cargo.nome.trim();
     const chave = chaveNome(nome);
     const existente = nomes.get(chave);
-    if (!existente) nomes.set(chave, { nome, nivel: cargo.nivel });
-    else if (!existente.nivel && cargo.nivel) existente.nivel = cargo.nivel;
+    const nivel = normalizarNivelCargo(cargo.nivel);
+    if (!existente) nomes.set(chave, { nome, nivel });
+    else if (!existente.nivel && nivel) existente.nivel = nivel;
   }
   return { orgao: dados.orgao.trim(), cargos: Array.from(nomes.values()) };
 }
@@ -507,7 +514,7 @@ async function extrairCargos(body) {
       'Não confunda disciplinas, etapas da prova ou nomes de setores com cargos.',
       'Não invente cargos e não inclua cargos citados apenas em normas ou requisitos.',
       'Use nivel Fundamental, Médio, Técnico ou Superior apenas quando informado ou claramente associado ao cargo no edital.',
-      'Se o nível não for identificável, retorne string vazia. Se o órgão não constar, retorne orgao vazio.',
+      'Se o nível não for identificável, retorne nivel como null ou omita esse campo. Se o órgão não constar, retorne orgao vazio.',
       'Se nenhum cargo constar, retorne cargos como array vazio. Remova duplicatas.',
     ].join('\n') }] },
     contents: [{ role: 'user', parts }],
@@ -557,7 +564,8 @@ async function extrairCargos(body) {
   } catch {
     throw falha(502, 'O Gemini retornou JSON inválido. Tente novamente.', 'GEMINI_JSON_INVALIDO', diagnostico);
   }
-  return validarResultadoCargos(dados);
+  const resultado = validarResultadoCargos(dados);
+  return { ...resultado, meta: { modelo, totalCargos: resultado.cargos.length, origemExtracao } };
 }
 
 module.exports = { extrairEdital, extrairCargos };

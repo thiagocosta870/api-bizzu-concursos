@@ -287,3 +287,34 @@ test('bloqueio do prompt e JSON inválido preservam os erros sem retry', async (
   assert.equal((await enviar([invalido])).status, 502);
   assert.equal(chamadas.length, 2);
 });
+
+
+test('extrairCargos envia schema sem enum vazio e normaliza níveis ausentes', async () => {
+  respostas = [resposta('STOP', {
+    orgao: 'Orgao publico',
+    cargos: [
+      { nome: 'Cargo A', nivel: null },
+      { nome: 'Cargo B' },
+      { nome: 'Cargo C', nivel: 'Não informado' },
+      { nome: 'Cargo D', nivel: 'Superior' },
+      { nome: 'Cargo E', nivel: '' },
+    ],
+  })];
+  const resultado = await require('../geminiService').extrairCargos({ textoEdital: 'Edital com cargos A, B, C, D e E.' });
+  const schema = chamadas[0].conteudo.generationConfig.responseSchema;
+  function conferirEnums(valor) {
+    if (!valor || typeof valor !== 'object') return;
+    if (Array.isArray(valor.enum)) {
+      assert.ok(valor.enum.every(item => typeof item === 'string' && item.trim()), 'Enum com valor vazio no schema');
+    }
+    for (const item of Object.values(valor)) conferirEnums(item);
+  }
+  conferirEnums(schema);
+  const cargo = schema.properties.cargos.items;
+  assert.equal(cargo.properties.nivel.type, 'STRING');
+  assert.equal(cargo.properties.nivel.nullable, true);
+  assert.ok(!cargo.required.includes('nivel'));
+  assert.deepEqual(resultado.cargos.map(item => item.nivel), ['', '', '', 'Superior', '']);
+  assert.deepEqual(Object.keys(resultado), ['orgao', 'cargos', 'meta']);
+  assert.deepEqual(resultado.meta, { modelo: 'gemini-2.5-flash', totalCargos: 5, origemExtracao: 'texto' });
+});
