@@ -72,9 +72,10 @@ test('texto curto sem cargoAlvo retorna órgão, cargos com nomes exatos e metad
   assert.deepEqual(resultado.body, { ...esperado, meta: { modelo: 'gemini-2.5-flash', totalCargos: 2, origemExtracao: 'texto' } });
   const pedido = chamadas[0].conteudo;
   assert.match(chamadas[0].url, /gemini-2\.5-flash:generateContent$/);
-  assert.equal(JSON.parse(pedido.contents[0].parts[0].text).textoEdital, 'EDITAL Câmara Municipal\nTÉCNICO LEGISLATIVO/ADMINISTRATIVA');
+  assert.equal(JSON.parse(pedido.contents[0].parts[0].text).texto, 'EDITAL Câmara Municipal\nTÉCNICO LEGISLATIVO/ADMINISTRATIVA');
   assert.equal(pedido.generationConfig.maxOutputTokens, 8192);
-  assert.deepEqual(pedido.generationConfig.responseSchema.required, ['orgao', 'cargos']);
+  assert.ok(!Object.hasOwn(pedido.generationConfig, 'responseSchema'));
+  assert.ok(!Object.hasOwn(pedido.generationConfig, 'thinkingConfig'));
 });
 
 test('aceita alias texto e deduplica cargos sem modificar capitalização ou especialidade', async () => {
@@ -97,7 +98,7 @@ test('PDF textual usa o extrator local e PDF escaneado mantém inlineData', asyn
   const pdfTexto = criarPdf(['ORGAO PCPE\nCARGO Delegado\n' + 'Texto de apresentacao e cargos do concurso. '.repeat(30)]);
   assert.equal((await enviar({ pdfBase64: pdfTexto.toString('base64') }, [resposta()])).status, 200);
   assert.equal(chamadas[0].conteudo.contents[0].parts.length, 1);
-  assert.match(JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).textoEdital, /Delegado/);
+  assert.match(JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto, /Delegado/);
   const pdfEscaneado = criarPdf([''], { imagem: true }).toString('base64');
   assert.equal((await enviar({ pdfBase64: pdfEscaneado }, [resposta()])).status, 200);
   assert.deepEqual(chamadas[1].conteudo.contents[0].parts[1], { inlineData: { mimeType: 'application/pdf', data: pdfEscaneado } });
@@ -109,7 +110,7 @@ test('recorte longo preserva introdução, quadro de vagas e cabeçalhos finais'
     'Procedimento administrativo.\n'.repeat(1000) +
     '\nOBJETOS DE AVALIACAO\nTecnico Legislativo/Administrativa\n';
   assert.equal((await enviar({ textoEdital }, [resposta()])).status, 200);
-  const recorte = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).textoEdital;
+  const recorte = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
   assert.ok(recorte.length < textoEdital.length && recorte.length <= 45000);
   assert.match(recorte, /ORGAO INICIAL/);
   assert.match(recorte, /Analista Legislativo/);
@@ -125,20 +126,21 @@ test('nível desconhecido é vazio e conteúdo inválido ou truncado não é ace
   assert.equal((await enviar({ textoEdital: 'Edital' }, [resposta(esperado, 'SAFETY')])).status, 422);
 });
 
-test('reutiliza tratamento de cota, timeout e incompatibilidade com thinking', async () => {
+test('reutiliza tratamento de cota e timeout e rejeita 400 sem retry automático', async () => {
   assert.equal((await enviar({ textoEdital: 'Edital' }, [{ status: 429, corpo: { error: { message: 'Quota exceeded' } } }])).status, 429);
   assert.equal((await enviar({ textoEdital: 'Edital' }, [{ error: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) }])).status, 504);
-  const resultado = await enviar({ textoEdital: 'Edital' }, [{ status: 400, corpo: { error: { message: 'thinking is not supported' } } }, resposta()]);
-  assert.equal(resultado.status, 200);
+  const inicio = chamadas.length;
+  const resultado = await enviar({ textoEdital: 'Edital' }, [{ status: 400, corpo: { error: { message: 'Request contains an invalid argument.' } } }]);
+  assert.equal(resultado.status, 400);
+  assert.equal(chamadas.length, inicio + 1);
   assert.equal(chamadas.at(-1).conteudo.generationConfig.thinkingConfig, undefined);
-  assert.equal(chamadas.at(-1).signal, chamadas.at(-2).signal);
 });
 
 
 test('texto em uma única linha também respeita o teto de 45000 caracteres', async () => {
   const resultado = await enviar({ textoEdital: 'EDITAL ' + 'texto continuo '.repeat(10000) }, [resposta()]);
   assert.equal(resultado.status, 200);
-  const recorte = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).textoEdital;
+  const recorte = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
   assert.ok(recorte.length <= 45000);
 });
 

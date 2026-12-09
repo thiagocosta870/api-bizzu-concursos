@@ -289,7 +289,7 @@ test('bloqueio do prompt e JSON inválido preservam os erros sem retry', async (
 });
 
 
-test('extrairCargos envia schema sem enum vazio e normaliza níveis ausentes', async () => {
+test('extrairCargos envia configuração simples, parts preenchidos e normaliza níveis ausentes', async () => {
   respostas = [resposta('STOP', {
     orgao: 'Orgao publico',
     cargos: [
@@ -301,20 +301,60 @@ test('extrairCargos envia schema sem enum vazio e normaliza níveis ausentes', a
     ],
   })];
   const resultado = await require('../geminiService').extrairCargos({ textoEdital: 'Edital com cargos A, B, C, D e E.' });
-  const schema = chamadas[0].conteudo.generationConfig.responseSchema;
-  function conferirEnums(valor) {
-    if (!valor || typeof valor !== 'object') return;
-    if (Array.isArray(valor.enum)) {
-      assert.ok(valor.enum.every(item => typeof item === 'string' && item.trim()), 'Enum com valor vazio no schema');
-    }
-    for (const item of Object.values(valor)) conferirEnums(item);
-  }
-  conferirEnums(schema);
-  const cargo = schema.properties.cargos.items;
-  assert.equal(cargo.properties.nivel.type, 'STRING');
-  assert.equal(cargo.properties.nivel.nullable, true);
-  assert.ok(!cargo.required.includes('nivel'));
+  const pedido = chamadas[0].conteudo;
+  assert.deepEqual(pedido.generationConfig, {
+    temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 8192,
+  });
+  assert.ok(!Object.hasOwn(pedido.generationConfig, 'responseSchema'));
+  assert.ok(!Object.hasOwn(pedido.generationConfig, 'thinkingConfig'));
+  assert.equal(pedido.contents[0].role, 'user');
+  assert.ok(pedido.systemInstruction.parts.every(part => part.text.trim()));
+  assert.ok(pedido.contents[0].parts.every(part => part.text?.trim() || part.inlineData?.data));
   assert.deepEqual(resultado.cargos.map(item => item.nivel), ['', '', '', 'Superior', '']);
   assert.deepEqual(Object.keys(resultado), ['orgao', 'cargos', 'meta']);
   assert.deepEqual(resultado.meta, { modelo: 'gemini-2.5-flash', totalCargos: 5, origemExtracao: 'texto' });
+});
+
+
+test('extrairCargos aceita JSON normal e cercas markdown e deduplica cargos', async () => {
+  const dadosCargos = {
+    orgao: 'PCPE', cargos: [{ nome: 'Delegado', nivel: null }, { nome: ' delegado ', nivel: 'Superior' }],
+  };
+  const cerca = String.fromCharCode(96).repeat(3);
+  for (const textoResposta of [JSON.stringify(dadosCargos), cerca + 'json\n' + JSON.stringify(dadosCargos) + '\n' + cerca]) {
+    const item = resposta('STOP', dadosCargos);
+    item.corpo.candidates[0].content.parts[0].text = textoResposta;
+    respostas = [item];
+    const resultado = await require('../geminiService').extrairCargos({ textoEdital: 'PCPE - Delegado' });
+    assert.deepEqual(resultado.cargos, [{ nome: 'Delegado', nivel: 'Superior' }]);
+  }
+});
+
+test('PDF com data URI e quebras de linha usa base64 limpo nas duas extrações', async () => {
+  const pdf = criarPdf([''], { imagem: true }).toString('base64');
+  const pdfBase64 = '  data:application/pdf;base64,\n' + pdf.match(/.{1,60}/g).join(' \r\n') + '  ';
+  respostas = [resposta('STOP', { orgao: 'PCPE', cargos: [{ nome: 'Delegado', nivel: '' }] })];
+  await require('../geminiService').extrairCargos({ pdfBase64 });
+  const parts = chamadas[0].conteudo.contents[0].parts;
+  assert.equal(parts[1].inlineData.data, pdf);
+  assert.equal(parts[1].inlineData.mimeType, 'application/pdf');
+  assert.ok(JSON.parse(parts[0].text).texto.trim());
+  assert.ok(parts.every(part => part.text?.trim() || part.inlineData?.data));
+  const resultado = await enviar([resposta()], { pdfBase64, cargoAlvo: 'Delegado' });
+  assert.equal(resultado.status, 200);
+  assert.equal(chamadas[1].conteudo.contents[0].parts[1].inlineData.data, pdf);
+});
+
+test('erro 400 registra somente metadados seguros da requisição de cargos', async () => {
+  respostas = [{ status: 400, corpo: { error: { status: 'INVALID_ARGUMENT', message: 'DOCUMENTO_PRIVADO_TESTE' } } }];
+  await assert.rejects(require('../geminiService').extrairCargos({ textoEdital: 'DOCUMENTO_PRIVADO_TESTE' }), error => error.status === 400);
+  const log = logs.find(([mensagem]) => mensagem === 'Requisição de cargos rejeitada pelo Gemini:');
+  assert.ok(log);
+  assert.deepEqual(Object.keys(log[1]), [
+    'modelo', 'origemExtracao', 'totalParts', 'tiposParts', 'tamanhosParts', 'generationConfigKeys', 'statusGemini',
+  ]);
+  assert.equal(log[1].statusGemini, 400);
+  assert.deepEqual(log[1].tiposParts, ['text']);
+  assert.ok(log[1].tamanhosParts[0] > 0);
+  assert.ok(!JSON.stringify(logs).includes('DOCUMENTO_PRIVADO_TESTE'));
 });
