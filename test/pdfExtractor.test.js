@@ -99,3 +99,17 @@ test('blocos ausentes ou referências de sumário incertas preservam texto compl
   assert.equal(selecionarPaginas(paginas).length, 60);
   assert.deepEqual(selecionarPaginas(['Conteudo curto']), [0]);
 });
+
+
+test('texto completo preserva páginas intermediárias para retry e sinaliza PDF misto', async () => {
+  const paginas = Array.from({ length: 60 }, (_, i) => 'Pagina administrativa ' + i + '\n' + 'Orientacoes administrativas. '.repeat(45));
+  paginas[0] = 'EDITAL PM CBM\n' + paginas[0];
+  paginas[50] = 'CRONOGRAMA\n' + paginas[50];
+  paginas[55] = 'CONTEUDO PROGRAMATICO\n' + paginas[55];
+  const resultado = await extrairTextoPdf(criarPdf(paginas));
+  assert.match(resultado.textoCompleto, /Pagina administrativa 20/);
+  assert.match(resultado.textoCompleto, /\[Página 60\]/);
+  assert.ok(resultado.textoCompleto.length > resultado.texto.length);
+  const misto = await extrairTextoPdf(criarPdf(['Conteudo textual '.repeat(60), ''], { imagem: true }));
+  assert.equal(misto.textoPossivelmenteIncompleto, true);
+});

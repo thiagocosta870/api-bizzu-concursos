@@ -358,3 +358,117 @@ test('erro 400 registra somente metadados seguros da requisição de cargos', as
   assert.ok(log[1].tamanhosParts[0] > 0);
   assert.ok(!JSON.stringify(logs).includes('DOCUMENTO_PRIVADO_TESTE'));
 });
+
+
+test('extrairCargos deduplica caixa, acentos e espaços sem fundir corporações ou especialidades', async () => {
+  respostas = [resposta('STOP', {
+    orgao: 'PM e CBM',
+    cargos: [
+      { nome: 'Soldado da Polícia Militar', nivel: 'Médio' },
+      { nome: ' soldado  da policia militar ', nivel: 'Médio' },
+      { nome: 'Soldado do Corpo de Bombeiros Militar', nivel: 'Médio' },
+      { nome: '2º Tenente/Cirurgia Geral', nivel: 'Superior' },
+      { nome: '2º Tenente/Oficial da Polícia Militar QOPM', nivel: 'Superior' },
+    ],
+  })];
+  const resultado = await require('../geminiService').extrairCargos({ textoEdital: 'Edital conjunto PM e CBM' });
+  assert.equal(resultado.cargos.length, 4);
+  assert.equal(resultado.meta.totalCargos, 4);
+  assert.match(chamadas[0].conteudo.systemInstruction.parts[0].text, /denominação completa e inequívoca/);
+  assert.match(chamadas[0].conteudo.systemInstruction.parts[0].text, /É proibido devolver apenas títulos genéricos/);
+});
+
+test('cargo genérico ambíguo devolve 422 com lista estruturada limpa e deduplicada', async () => {
+  const cargos = ['2º Tenente/Oficial da Polícia Militar QOPM', '2º Tenente/Cirurgia Geral',
+    '2º Tenente do Corpo de Bombeiros Militar', ' 2º TENENTE/CIRURGIA GERAL '];
+  const resultado = await enviar([resposta('STOP', {
+    ...dados, cargoEncontrado: false, cargosDisponiveis: cargos, cargo: '', materias: [],
+  })], { texto: 'Edital conjunto', cargoAlvo: '2º Tenente' });
+  assert.equal(resultado.status, 422);
+  assert.equal(resultado.body.codigo, 'CARGO_NAO_ENCONTRADO');
+  assert.equal(resultado.body.cargosDisponiveis.length, 3);
+  assert.ok(resultado.body.cargosDisponiveis.every(cargo => cargo.trim()));
+  assert.equal(chamadas.length, 1);
+});
+
+test('sinônimos de Soldado/Praça Bombeiro são aceitos apenas com uma correspondência inequívoca', async () => {
+  for (const cargo of ['Soldado Bombeiro Militar', 'Praça do Corpo de Bombeiros Militar']) {
+    const resultado = await enviar([resposta('STOP', { ...dados, cargo, cargosDisponiveis: [cargo] })], {
+      texto: 'Edital CBM', cargoAlvo: 'Soldado do Corpo de Bombeiros Militar',
+    });
+    assert.equal(resultado.status, 200);
+  }
+  const resultado = await enviar([resposta('STOP', {
+    ...dados, cargo: '', cargoEncontrado: false,
+    cargosDisponiveis: ['Praça do Corpo de Bombeiros Militar/Combatente', 'Soldado Bombeiro Militar/Músico'],
+  })], { texto: 'Edital CBM', cargoAlvo: 'Soldado do Corpo de Bombeiros Militar' });
+  assert.equal(resultado.status, 422);
+  assert.equal(resultado.body.cargosDisponiveis.length, 2);
+});
+
+test('extrairEdital faz um retry para zero matérias ou todas sem assuntos e mantém o mesmo prazo', async () => {
+  for (const materias of [[], [{ nome: 'Direito Penal', assuntos: [] }], [{ nome: 'Direito Penal', assuntos: ['  ', '1.'] }]]) {
+    const inicio = chamadas.length;
+    const resultado = await enviar([resposta('STOP', { ...dados, materias }), resposta()]);
+    assert.equal(resultado.status, 200);
+    assert.equal(resultado.body.meta.totalMaterias, 1);
+    assert.equal(chamadas.length, inicio + 2);
+    assert.equal(chamadas[inicio].signal, chamadas[inicio + 1].signal);
+    assert.match(chamadas[inicio + 1].conteudo.systemInstruction.parts.at(-1).text, /TODOS os anexos até a última página/);
+  }
+});
+
+test('conteúdo vazio persistente retorna 422 com código e cargos disponíveis', async () => {
+  const vazio = { ...dados, materias: [] };
+  const resultado = await enviar([resposta('STOP', vazio), resposta('STOP', vazio)]);
+  assert.equal(resultado.status, 422);
+  assert.equal(resultado.body.codigo, 'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO');
+  assert.deepEqual(resultado.body.cargosDisponiveis, ['Delegado']);
+  assert.match(resultado.body.erro, /não pôde ser localizado/);
+  assert.equal(chamadas.length, 2);
+});
+
+test('retry envia texto completo de PDF grande e preserva anexos de ambos os órgãos até o final', async () => {
+  const paginas = Array.from({ length: 80 }, (_, i) => 'Procedimento administrativo ' + i + '\n' + 'Orientacao administrativa. '.repeat(50));
+  paginas[0] = 'EDITAL CONJUNTO PM E CBM\nCARGOS: Delegado\n' + paginas[0];
+  paginas[55] = 'CRONOGRAMA\n' + paginas[55];
+  paginas[60] = 'CONTEUDO PROGRAMATICO\nORGAO PM\n' + paginas[60];
+  paginas[79] = 'ANEXO FINAL CBM\nCONTEUDO PROGRAMATICO\nCONTEUDO_EXCLUSIVO_FINAL\n' + paginas[79];
+  const resultado = await enviar([resposta('STOP', { ...dados, materias: [] }), resposta()], {
+    pdfBase64: criarPdf(paginas).toString('base64'), cargoAlvo: 'Delegado',
+  });
+  assert.equal(resultado.status, 200);
+  const inicial = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
+  const completo = JSON.parse(chamadas[1].conteudo.contents[0].parts[0].text).texto;
+  assert.ok(completo.length > inicial.length);
+  assert.match(completo, /CONTEUDO_EXCLUSIVO_FINAL/);
+  assert.match(completo, /Procedimento administrativo 10/);
+  assert.match(inicial, /CONTEUDO_EXCLUSIVO_FINAL/);
+});
+
+test('retry de PDF misto ou escaneado usa inlineData para conteúdo ausente', async () => {
+  for (const pdf of [
+    criarPdf(['CARGO Delegado\n' + 'Texto identificavel. '.repeat(40), ''], { imagem: true }),
+    criarPdf([''], { imagem: true }),
+  ]) {
+    const inicio = chamadas.length;
+    const resultado = await enviar([resposta('STOP', { ...dados, materias: [] }), resposta()], {
+      pdfBase64: pdf.toString('base64'), cargoAlvo: 'Delegado',
+    });
+    assert.equal(resultado.status, 200);
+    assert.equal(resultado.body.meta.origemExtracao, 'pdf-binario');
+    assert.equal(chamadas[inicio + 1].conteudo.contents[0].parts[1].inlineData.data, pdf.toString('base64'));
+  }
+});
+
+test('recorte de cargos inclui cabeçalhos de especialidades presentes no último anexo', async () => {
+  const paginas = Array.from({ length: 70 }, (_, i) => 'Procedimento ' + i + '\n' + 'Orientacoes administrativas. '.repeat(50));
+  paginas[0] = 'EDITAL CONJUNTO\nSOLDADO DA POLICIA MILITAR\n' + paginas[0];
+  paginas[69] = 'ANEXO FINAL CBM\n2º Tenente/Cirurgia Geral\nSoldado do Corpo de Bombeiros Militar\n' + paginas[69];
+  respostas = [resposta('STOP', { orgao: 'PM e CBM', cargos: [{ nome: '2º Tenente/Cirurgia Geral', nivel: 'Superior' }] })];
+  await require('../geminiService').extrairCargos({ pdfBase64: criarPdf(paginas).toString('base64') });
+  const recorte = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
+  assert.match(recorte, /ANEXO FINAL CBM/);
+  assert.match(recorte, /Tenente\/Cirurgia Geral/);
+  assert.match(recorte, /Soldado do Corpo de Bombeiros Militar/);
+});

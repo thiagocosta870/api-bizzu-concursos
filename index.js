@@ -129,11 +129,11 @@ app.use((error, req, res, next) => {
     if (error.type === 'entity.parse.failed') {
       return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
     }
-    if (error.code === 'CARGO_NAO_ENCONTRADO') {
+    if (['CARGO_NAO_ENCONTRADO', 'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO'].includes(error.code)) {
       return res.status(422).json({
         erro: error.mensagemPublica,
-        codigo: 'CARGO_NAO_ENCONTRADO',
-        cargosDisponiveis: error.cargosDisponiveis,
+        codigo: error.code,
+        cargosDisponiveis: Array.from(new Set((error.cargosDisponiveis || []).filter(cargo => typeof cargo === 'string' && cargo.trim()))),
       });
     }
     return res.status(error.status || 500).json({

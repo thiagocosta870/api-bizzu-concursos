@@ -78,6 +78,8 @@ async function extrairTextoPdf(buffer) {
     return {
       origemExtracao: 'pdf-texto',
       texto: selecionadas.map(indice => '[Página ' + (indice + 1) + ']\n' + limpas[indice]).join('\n\n'),
+      textoCompleto: limpas.map((pagina, indice) => '[Página ' + (indice + 1) + ']\n' + pagina).join('\n\n'),
+      textoPossivelmenteIncompleto: limpas.some(pagina => pagina.replace(/[^\p{L}\p{N}]/gu, '').length < 40),
       totalPaginas: totalPages,
       paginasEnviadas: selecionadas.length,
       caracteresOriginais: textoCompleto.length,
