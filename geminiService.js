@@ -722,6 +722,8 @@ async function extrairEditaisLote(body) {
     'Copie cargoSolicitado exatamente da lista fornecida, um edital para cada item, na mesma ordem.',
     'Use o órgão, corporação, quadro, nível, data da prova e conteúdos específicos de cada cargo; inclua também matérias comuns aplicáveis.',
     'Aceite equivalência inequívoca de siglas, pontuação e descrições redundantes como Oficial da e Praça da; não misture especialidades distintas.',
+    'Busque matérias por todas as variações do cargo e corporação, incluindo CBM, CBMPE, QBMG, QOC, Praça e Oficial, nos quadros de provas e em todos os anexos.',
+    'Quando o edital remeter a outro cargo, quadro ou grupo, inclua as matérias comuns, básicas ou compartilhadas aplicáveis ao cargo solicitado.',
     'Leia TODOS os anexos e objetos de avaliação até a última página, inclusive conteúdo de segundo órgão em edital conjunto.',
     'Extraia todas as matérias e seus assuntos completos. Preserve leis, números, parênteses, subitens e referências técnicas.',
     'Se um cargo não existir ou não tiver conteúdo programático, retorne materias vazio para que o servidor informe o problema.',
@@ -766,30 +768,38 @@ async function extrairEditaisLote(body) {
   try { dados = JSON.parse(textoResposta); } catch {
     throw falha(502, 'O Gemini retornou JSON inválido para o lote.', 'GEMINI_JSON_INVALIDO');
   }
-  if (!Array.isArray(dados?.editais) || dados.editais.length !== cargos.length) {
-    throw falha(502, 'O Gemini não retornou todos os cargos solicitados.', 'GEMINI_LOTE_INCOMPLETO');
+  if (!Array.isArray(dados?.editais)) {
+    throw falha(502, 'O Gemini retornou JSON inválido para o lote.', 'GEMINI_LOTE_INVALIDO');
   }
   const porCargo = new Map();
   for (const item of dados.editais) {
     const solicitado = item?.cargoSolicitado;
-    if (typeof solicitado !== 'string' || !cargos.includes(solicitado) || porCargo.has(solicitado) ||
-        typeof item?.orgao !== 'string' || typeof item?.cargo !== 'string' ||
-        typeof item?.nivel !== 'string' || typeof item?.dataProva !== 'string' ||
-        !Array.isArray(item?.materias)) {
-      throw falha(502, 'O Gemini retornou dados incompletos ou trocou os cargos do lote.', 'GEMINI_LOTE_INVALIDO');
+    if (typeof solicitado === 'string' && cargos.includes(solicitado) && !porCargo.has(solicitado)) {
+      porCargo.set(solicitado, item);
     }
-    porCargo.set(solicitado, item);
   }
+  const aviso = 'Conteúdo programático não encontrado no PDF para este cargo.';
   const editaisNormalizados = cargos.map(cargoSolicitado => {
-    const item = porCargo.get(cargoSolicitado);
-    const resultado = normalizarResultado({ ...item, dataProva: dataLoteParaIso(item.dataProva) },
-      catalogo, modelo, origemExtracao);
-    if (!resultado.cargo || !resultado.meta.totalMaterias || !resultado.meta.totalAssuntos) {
-      throw Object.assign(falha(422,
-        'Conteúdo programático não encontrado para o cargo: ' + cargoSolicitado,
-        'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO'), { cargosDisponiveis: cargos });
-    }
-    return { cargoSolicitado, ...resultado };
+    const item = porCargo.get(cargoSolicitado) || {};
+    const materias = Array.isArray(item.materias) ? item.materias.filter(materia =>
+      materia && typeof materia === 'object' && !Array.isArray(materia) &&
+      typeof materia.nome === 'string' && Array.isArray(materia.assuntos)) : [];
+    const resultado = normalizarResultado({
+      orgao: item.orgao, cargo: item.cargo, nivel: item.nivel,
+      dataProva: dataLoteParaIso(item.dataProva), materias,
+    }, catalogo, modelo, origemExtracao);
+    return {
+      cargoSolicitado, ...resultado,
+      ...(!resultado.cargo || resultado.materias.length === 0 ? { aviso } : {}),
+    };
+  });
+  console.info('Extração em lote concluída:', {
+    totalCharsPdf: pdf?.textoCompleto?.length ?? 0,
+    totalCharsEnviados: texto.length,
+    foiRecortado: texto.length < textoCompleto.length,
+    resumoPorCargo: editaisNormalizados.map(edital => ({
+      cargo: edital.cargoSolicitado, qtdMaterias: edital.materias.length,
+    })),
   });
   return { editais: editaisNormalizados };
 }

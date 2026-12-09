@@ -661,18 +661,39 @@ test('lote envia PDF completo até 180 mil caracteres e inclui o anexo final do 
   assert.equal(chamadas.length, 1);
 });
 
-test('lote rejeita matéria vazia ou resposta sem todos os cargos em uma chamada', async () => {
-  for (const editais of [
-    [{ cargoSolicitado: 'Delegado', orgao: 'PC', cargo: 'Delegado', nivel: 'Superior', dataProva: '', materias: [] }],
-    [],
-  ]) {
-    const inicio = chamadas.length;
-    const resultado = await enviarLote([resposta('STOP', { editais })], {
-      textoEdital: 'Edital', cargos: ['Delegado'],
-    });
-    assert.ok([422, 502].includes(resultado.status));
-    assert.equal(chamadas.length, inicio + 1);
-  }
+test('lote isola um cargo sem matérias e preserva os outros dois para revisão', async () => {
+  const cargos = ['Oficial PM', 'Praça CBMPE/QBMG', 'Oficial CBMPE/QOC'];
+  const editais = [
+    { cargoSolicitado: cargos[0], orgao: 'PM', cargo: 'Oficial da Polícia Militar', nivel: 'Superior',
+      dataProva: '', materias: [{ nome: 'Direito', assuntos: ['Constituição'] }] },
+    { cargoSolicitado: cargos[1], orgao: 'CBMPE', cargo: 'Praça CBMPE/QBMG', nivel: 'Médio',
+      dataProva: '', materias: [] },
+    { cargoSolicitado: cargos[2], orgao: 'CBMPE', cargo: 'Oficial CBMPE/QOC', nivel: 'Superior',
+      dataProva: '', materias: [{ nome: 'Português', assuntos: ['Interpretação'] }] },
+  ];
+  const resultado = await enviarLote([resposta('STOP', { editais })], { textoEdital: 'Edital', cargos });
+  assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+  assert.equal(chamadas.length, 1);
+  assert.deepEqual(resultado.body.editais.map(edital => edital.materias.length), [1, 0, 1]);
+  assert.equal(resultado.body.editais[1].aviso, 'Conteúdo programático não encontrado no PDF para este cargo.');
+  assert.equal(resultado.body.editais[0].aviso, undefined);
+  assert.equal(resultado.body.editais[2].aviso, undefined);
+  const log = logs.find(([mensagem]) => mensagem === 'Extração em lote concluída:');
+  assert.deepEqual(log[1].resumoPorCargo.map(item => item.qtdMaterias), [1, 0, 1]);
+  const prompt = chamadas[0].conteudo.systemInstruction.parts[0].text;
+  assert.match(prompt, /CBMPE, QBMG, QOC, Praça e Oficial/);
+  assert.match(prompt, /matérias comuns, básicas ou compartilhadas/);
+});
+
+test('cargo ausente no JSON do Gemini recebe aviso individual e lote responde 200', async () => {
+  const resultado = await enviarLote([resposta('STOP', { editais: [{
+    cargoSolicitado: 'Delegado', orgao: 'PC', cargo: 'Delegado', nivel: 'Superior', dataProva: '',
+    materias: [{ nome: 'Direito', assuntos: ['Constituição'] }],
+  }] })], { textoEdital: 'Edital', cargos: ['Delegado', 'Soldado CBM'] });
+  assert.equal(resultado.status, 200);
+  assert.deepEqual(resultado.body.editais[1].materias, []);
+  assert.equal(resultado.body.editais[1].aviso, 'Conteúdo programático não encontrado no PDF para este cargo.');
+  assert.equal(chamadas.length, 1);
 });
 
 test('429 do lote mantém resposta estruturada e não repete chamada', async () => {
