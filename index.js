@@ -1,7 +1,7 @@
 const express = require('express');
 const { listarEditais, buscarEdital } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
-const { extrairEdital } = require('./geminiService');
+const { extrairEdital, extrairCargos } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
 const { obterMetricas } = require('./dashboardService');
 const app = express();
@@ -53,6 +53,10 @@ app.get('/editais/:id', async (req, res) => {
 
 app.post('/admin/extrair-edital', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await extrairEdital(req.body));
+});
+
+app.post('/admin/extrair-cargos', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
+  res.json(await extrairCargos(req.body));
 });
 
 app.get('/admin/notificacoes', verificarAdmin, async (req, res) => {
@@ -108,8 +112,9 @@ app.use((error, req, res, next) => {
       erro: error.mensagemPublica || 'Falha ao processar as notificações.',
     });
   }
-  const rotaAdmin = req.route?.path === '/admin/extrair-edital';
-  console.error(rotaAdmin ? 'Falha ao extrair o edital:' : 'Falha ao carregar os editais:', {
+  const rotaCargos = req.route?.path === '/admin/extrair-cargos';
+  const rotaAdmin = req.route?.path === '/admin/extrair-edital' || rotaCargos;
+  console.error(rotaCargos ? 'Falha ao detectar os cargos:' : rotaAdmin ? 'Falha ao extrair o edital:' : 'Falha ao carregar os editais:', {
     name: ocultarCredenciais(error?.name),
     code: ocultarCredenciais(error?.code),
     message: ocultarCredenciais(error?.message),
