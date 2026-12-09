@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/pdfExtractor.test.js test/geminiService.test.js test/notificationService.test.js"
+    "test": "node --test test/pdfExtractor.test.js test/geminiService.test.js test/notificationService.test.js test/dashboardService.test.js"
   },
   "keywords": [],
   "author": "",
@@ -14,6 +14,7 @@
     "dotenv": "^18.0.10",
     "express": "^5.2.1",
     "firebase-admin": "^13.10.0",
+    "google-auth-library": "^11.4.0",
     "unpdf": "^3.0.0"
   }
 }

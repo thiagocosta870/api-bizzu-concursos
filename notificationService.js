@@ -209,22 +209,26 @@ async function enviarNotificacao(body, enviadoPor) {
   }
 }
 
-async function listarNotificacoes() {
+async function resumirNotificacoes() {
   const colecao = obterFirestore().collection('notificacoes_admin');
-  const [historico, total, sucessos, falhas] = await Promise.all([
-    colecao.orderBy('criadoEm', 'desc').limit(50).get(),
+  const [total, sucessos, falhas] = await Promise.all([
     colecao.count().get(),
     colecao.aggregate({ total: AggregateField.sum('sucessos') }).get(),
     colecao.aggregate({ total: AggregateField.sum('falhas') }).get(),
   ]);
   return {
-    notificacoes: historico.docs.map(formatarRegistro),
-    resumo: {
-      totalDisparos: total.data().count,
-      sucessos: sucessos.data().total || 0,
-      falhas: falhas.data().total || 0,
-    },
+    totalDisparos: total.data().count,
+    sucessos: sucessos.data().total || 0,
+    falhas: falhas.data().total || 0,
   };
 }
 
-module.exports = { previewDestinatarios, enviarNotificacao, listarNotificacoes };
+async function listarNotificacoes() {
+  const [historico, resumo] = await Promise.all([
+    obterFirestore().collection('notificacoes_admin').orderBy('criadoEm', 'desc').limit(50).get(),
+    resumirNotificacoes(),
+  ]);
+  return { notificacoes: historico.docs.map(formatarRegistro), resumo };
+}
+
+module.exports = { previewDestinatarios, enviarNotificacao, listarNotificacoes, resumirNotificacoes };

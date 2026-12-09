@@ -163,3 +163,40 @@ O serviço usa `sendEachForMulticast` em lotes de até 500 tokens. `data` conté
 O histórico em `notificacoes_admin` guarda os dados do disparo, os contadores e o e-mail autenticado em `enviadoPor`. O registro é criado antes do primeiro lote e atualizado após cada lote. `status` assume `enviando`, `concluido` ou `interrompido`. `criadoEm` usa timestamp do servidor no Firestore e é retornado como data ISO na API. `sucessos` contabiliza aceitação pelo FCM. Falhas são agregadas por código nos logs.
 
 Se uma falha de persistência interromper um envio parcial, a API retorna 500 com o ID do registro para conferência no histórico antes de reenviar. Os testes de notificações rodam com `npm test` usando Firestore e FCM simulados.
+
+## Métricas do dashboard
+
+`GET /admin/dashboard/metricas?dias=28` usa `verificarAdmin` e aceita `dias=7`, `28` ou `90`, com padrão `28`. Valores inválidos retornam HTTP 400.
+
+Configure `GA4_PROPERTY_ID` com o ID numérico da propriedade GA4 vinculada ao Firebase. A autenticação OAuth2 reutiliza `client_email` e `private_key` do mesmo parser de conta de serviço do Firebase, incluindo a configuração por JSON completo ou por variáveis separadas. O cliente JWT de `google-auth-library` usa o escopo `https://www.googleapis.com/auth/analytics.readonly`.
+
+Ative a Google Analytics Data API no projeto e conceda ao e-mail da conta de serviço acesso de leitor à propriedade GA4. As instruções oficiais descrevem a ativação da API e a concessão de acesso à propriedade. [Configuração da Data API](https://developers.google.com/analytics/devguides/reporting/data/v1/quickstart-client-libraries).
+
+A resposta tem os blocos abaixo.
+
+| Campo | Conteúdo |
+| --- | --- |
+| `periodo` | `dias`, `inicio`, `fim` e `fusoHorario`. Inclui o dia atual. As agregações do Firestore usam `America/Fortaleza`. |
+| `analytics` | `disponivel`, `configurado` e os relatórios. Na indisponibilidade, inclui `motivo`. |
+| `firestore` | Resumos e séries agregadas do Firestore. |
+
+Quando disponível, `analytics.usuariosPorDia` contém `data`, `active1DayUsers`, `active7DayUsers`, `active28DayUsers` e `newUsers`. `analytics.versoesApp` contém até seis itens com `versao` e `usuariosAtivos`.
+
+`analytics.tempoReal` contém `usuariosAtivosUltimos30Minutos`, `porMinuto` com os 30 itens `{ minutesAgo, usuariosAtivos }` de 0 a 29, e até cinco `paises` com `{ pais, usuariosAtivos }`. O total de usuários vem da agregação TOTAL do GA4. As consultas diárias e de versões usam o intervalo informado, e as consultas de tempo real usam os últimos 30 minutos.
+
+| Campo de `firestore` | Conteúdo |
+| --- | --- |
+| `resumoUsuarios` | `total`, `comPushAtivo` com `fcmToken` string preenchida e `novosNoPeriodo`. |
+| `cadastrosPorDia` | Itens `{ data, total }` baseados em `criadoEm`. |
+| `estudosPorDia` | Itens `{ data, minutos, sessoes }` baseados em `historico_estudos`. |
+| `topMateriasEstudadas` | Até seis itens `{ materia, minutos }` somados no período. |
+| `topConcursosEstudados` | Até seis itens `{ nome, cargo, alunosAtivos }`. Conta alunos existentes com vínculos atuais em `usuarios/{uid}/concursos`, agrupados por nome e cargo normalizados. Cada aluno conta uma vez por grupo. |
+| `resumoPush` | `totalDisparos`, `sucessos` e `falhas` de todo o histórico, usando as mesmas agregações do serviço de notificações. |
+
+As séries diárias preenchem com zero os dias sem registros. As sessões usam `data` e, quando ausente ou inválida, `timestampLocal`. São aceitos Timestamp do Firestore, Date, epoch em segundos/milissegundos e datas em ISO ou `DD/MM/YYYY`. Datas locais mantêm seu dia, e instantes com fuso são convertidos para `America/Fortaleza`. Sessões com duração inválida ou negativa são desconsideradas.
+
+O cache em memória dura dois minutos para relatórios e agregações do Firestore, e 30 segundos para tempo real. Consultas simultâneas compartilham a mesma carga. As chaves distinguem período, propriedade GA4 e dia atual. O cache é local a cada instância serverless.
+
+Se a propriedade estiver ausente, sem permissão, com cota excedida ou indisponível, a rota retorna HTTP 200 com os dados do Firestore e `analytics: { disponivel: false, motivo, configurado }`. Os logs registram status e códigos de diagnóstico. Uma falha de leitura do Firestore retorna HTTP 500 com `{"erro":"Falha ao carregar as métricas do dashboard."}`.
+
+`npm test` inclui agregações simuladas, relatórios GA4, fallback, autenticação admin e expiração dos dois caches.

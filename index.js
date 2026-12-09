@@ -3,6 +3,7 @@ const { listarEditais, buscarEdital } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
 const { extrairEdital } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
+const { obterMetricas } = require('./dashboardService');
 const app = express();
 
 
@@ -58,6 +59,10 @@ app.get('/admin/notificacoes', verificarAdmin, async (req, res) => {
   res.json(await listarNotificacoes());
 });
 
+app.get('/admin/dashboard/metricas', verificarAdmin, async (req, res) => {
+  res.json(await obterMetricas(req.query.dias));
+});
+
 app.post('/admin/notificacoes/preview-destinatarios', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await previewDestinatarios(req.body));
 });
@@ -83,6 +88,13 @@ function ocultarCredenciais(valor) {
 }
 
 app.use((error, req, res, next) => {
+  if (req.route?.path === '/admin/dashboard/metricas') {
+    console.error('Falha nas métricas do dashboard:', { name: error?.name, code: error?.code });
+    if (res.headersSent) return next(error);
+    return res.status(error.status || 500).json({
+      erro: error.mensagemPublica || 'Falha ao carregar as métricas do dashboard.',
+    });
+  }
   if (req.route?.path.startsWith('/admin/notificacoes')) {
     console.error('Falha nas notificações admin:', { name: error?.name, code: error?.code });
     if (res.headersSent) return next(error);

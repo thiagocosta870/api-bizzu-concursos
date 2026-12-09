@@ -70,4 +70,4 @@ function obterFirestore() {
   return firestore;
 }
 
-module.exports = { obterFirestore, obterAuth, obterMessaging };
+module.exports = { obterFirestore, obterAuth, obterMessaging, lerContaDeServico };
