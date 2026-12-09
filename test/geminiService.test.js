@@ -596,3 +596,91 @@ test('Retry-After em data HTTP retorna segundos restantes sem retry no servidor'
   assert.ok(resultado.body.retryAfterSegundos > 85 && resultado.body.retryAfterSegundos <= 90);
   assert.equal(chamadas.length, 1);
 });
+
+
+async function enviarLote(sequencia, body, token = 'admin') {
+  respostas = sequencia;
+  const res = await fetchOriginal('http://127.0.0.1:' + server.address().port + '/admin/extrair-editais-lote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+test('lote extrai dois cargos em uma chamada com matérias e datas independentes', async () => {
+  const solicitado = ['2º Tenente (Oficial da Polícia Militar QOPM)', 'Soldado do Corpo de Bombeiros Militar'];
+  const resultado = await enviarLote([resposta('STOP', { editais: [
+    { cargoSolicitado: solicitado[1], orgao: 'CBM', cargo: 'Soldado Bombeiro Militar', nivel: 'Médio',
+      dataProva: '20/12/2027', materias: [{ nome: 'Português', assuntos: ['Interpretação'] }] },
+    { cargoSolicitado: solicitado[0], orgao: 'PM', cargo: '2º Tenente da Polícia Militar/Qopm', nivel: 'Superior',
+      dataProva: '21/12/2027', materias: [{ nome: 'Direito', assuntos: ['Constituição'] }] },
+  ] })], { textoEdital: 'Edital conjunto', cargos: solicitado });
+  assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+  assert.equal(chamadas.length, 1);
+  assert.deepEqual(resultado.body.editais.map(edital => edital.cargoSolicitado), solicitado);
+  assert.deepEqual(resultado.body.editais.map(edital => edital.dataProva), ['2027-12-21', '2027-12-20']);
+  assert.deepEqual(resultado.body.editais.map(edital => edital.meta.totalAssuntos), [1, 1]);
+  const payload = chamadas[0].conteudo;
+  assert.deepEqual(JSON.parse(payload.contents[0].parts[0].text).cargos, solicitado);
+  assert.equal(payload.generationConfig.responseMimeType, 'application/json');
+});
+
+test('lote valida quantidade, tipos e duplicatas antes de consultar Gemini', async () => {
+  for (const cargos of [[], Array(6).fill('Cargo'), [''], ['Delegado', ' delegado '], 'Delegado']) {
+    const resultado = await enviarLote([], { textoEdital: 'Edital', cargos });
+    assert.equal(resultado.status, 400);
+    assert.equal(chamadas.length, 0);
+  }
+});
+
+test('lote exige autenticação administrativa', async () => {
+  respostas = [];
+  const res = await fetchOriginal('http://127.0.0.1:' + server.address().port + '/admin/extrair-editais-lote', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ textoEdital: 'Edital', cargos: ['Delegado'] }),
+  });
+  assert.equal(res.status, 401);
+  assert.equal(chamadas.length, 0);
+});
+
+test('lote envia PDF completo até 180 mil caracteres e inclui o anexo final do segundo órgão', async () => {
+  const paginas = Array.from({ length: 60 }, (_, i) =>
+    'Página administrativa ' + i + '\n' + 'Regra de inscrição. '.repeat(45));
+  paginas[0] = 'EDITAL PM E CBM\n' + paginas[0];
+  paginas[55] = 'CONTEUDO PROGRAMATICO PM\n' + paginas[55];
+  paginas[59] = 'ANEXO FINAL CBM\nASSUNTO_BOMBEIRO_FINAL\n' + paginas[59];
+  const resultado = await enviarLote([resposta('STOP', { editais: [{
+    cargoSolicitado: 'Soldado CBM', orgao: 'CBM', cargo: 'Soldado CBM', nivel: 'Médio',
+    dataProva: '', materias: [{ nome: 'Incêndios', assuntos: ['Combate'] }],
+  }] })], { pdfBase64: criarPdf(paginas).toString('base64'), cargos: ['Soldado CBM'] });
+  assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+  const texto = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
+  assert.match(texto, /Página administrativa 30/);
+  assert.match(texto, /ASSUNTO_BOMBEIRO_FINAL/);
+  assert.equal(chamadas.length, 1);
+});
+
+test('lote rejeita matéria vazia ou resposta sem todos os cargos em uma chamada', async () => {
+  for (const editais of [
+    [{ cargoSolicitado: 'Delegado', orgao: 'PC', cargo: 'Delegado', nivel: 'Superior', dataProva: '', materias: [] }],
+    [],
+  ]) {
+    const inicio = chamadas.length;
+    const resultado = await enviarLote([resposta('STOP', { editais })], {
+      textoEdital: 'Edital', cargos: ['Delegado'],
+    });
+    assert.ok([422, 502].includes(resultado.status));
+    assert.equal(chamadas.length, inicio + 1);
+  }
+});
+
+test('429 do lote mantém resposta estruturada e não repete chamada', async () => {
+  const resultado = await enviarLote([{ status: 429, corpo: { error: { message: 'Quota exceeded' } } }], {
+    textoEdital: 'Edital', cargos: ['Delegado'],
+  });
+  assert.equal(resultado.status, 429);
+  assert.equal(resultado.body.codigo, 'GEMINI_COTA_EXCEDIDA');
+  assert.equal(resultado.body.retryAfterSegundos, 60);
+  assert.equal(chamadas.length, 1);
+});
