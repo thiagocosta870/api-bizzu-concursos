@@ -129,6 +129,16 @@ app.use((error, req, res, next) => {
     if (error.type === 'entity.parse.failed') {
       return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
     }
+    if (error.code === 'GEMINI_COTA_EXCEDIDA') {
+      const retryAfterSegundos = Number.isFinite(error.retryAfterSegundos) && error.retryAfterSegundos >= 0
+        ? Math.ceil(error.retryAfterSegundos) : 60;
+      res.set('Retry-After', String(retryAfterSegundos));
+      return res.status(429).json({
+        erro: error.mensagemPublica,
+        codigo: 'GEMINI_COTA_EXCEDIDA',
+        retryAfterSegundos,
+      });
+    }
     if (['CARGO_NAO_ENCONTRADO', 'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO'].includes(error.code)) {
       return res.status(422).json({
         erro: error.mensagemPublica,

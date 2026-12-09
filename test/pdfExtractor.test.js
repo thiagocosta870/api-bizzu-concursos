@@ -50,12 +50,15 @@ test('recorte de 90 páginas preserva introdução, cronograma e todos os anexos
   paginas[89] = 'Ultimo assunto do ultimo anexo';
   const selecionadas = selecionarPaginas(paginas);
   for (let indice = 0; indice < 5; indice++) assert.ok(selecionadas.includes(indice));
-  for (let indice = 65; indice < 90; indice++) assert.ok(selecionadas.includes(indice));
+  assert.ok(selecionadas.includes(65));
+  for (let indice = 70; indice < 90; indice++) assert.ok(selecionadas.includes(indice));
   assert.ok(selecionadas.length < 90);
 
   paginas[20] = 'CARGOS E DISTRIBUICAO DE PROVAS\nEscolaridade e vagas';
   const comTabela = selecionarPaginas(paginas);
-  for (let indice = 19; indice < 90; indice++) assert.ok(comTabela.includes(indice));
+  for (let indice = 19; indice <= 22; indice++) assert.ok(comTabela.includes(indice));
+  for (let indice = 70; indice < 90; indice++) assert.ok(comTabela.includes(indice));
+  assert.ok(!comTabela.includes(30));
 });
 
 test('extrator real processa PDF de 90 páginas e conserva o último assunto', async () => {
@@ -90,13 +93,15 @@ test('extrator real processa PDF de 90 páginas e conserva o último assunto', a
   assert.match(resultado.texto, /\[Página 90\]/);
 });
 
-test('blocos ausentes ou referências de sumário incertas preservam texto completo', () => {
+test('sem conteúdo identificável preserva texto completo; sumário não vira cronograma', () => {
   const paginas = Array.from({ length: 60 }, () => 'Texto administrativo. '.repeat(100));
   assert.equal(selecionarPaginas(paginas).length, 60);
   paginas[40] = 'ANEXO II - CONTEUDO PROGRAMATICO';
-  assert.equal(selecionarPaginas(paginas).length, 60);
+  const selecionadas = selecionarPaginas(paginas);
+  assert.ok(selecionadas.length < 60);
+  for (let i = 40; i < 60; i++) assert.ok(selecionadas.includes(i));
   paginas[10] = 'CRONOGRAMA ........ 50';
-  assert.equal(selecionarPaginas(paginas).length, 60);
+  assert.deepEqual(selecionarPaginas(paginas), selecionadas);
   assert.deepEqual(selecionarPaginas(['Conteudo curto']), [0]);
 });
 
@@ -112,4 +117,18 @@ test('texto completo preserva páginas intermediárias para retry e sinaliza PDF
   assert.ok(resultado.textoCompleto.length > resultado.texto.length);
   const misto = await extrairTextoPdf(criarPdf(['Conteudo textual '.repeat(60), ''], { imagem: true }));
   assert.equal(misto.textoPossivelmenteIncompleto, true);
+});
+
+
+test('reduz acima de 25000 caracteres e reconhece objetos de avaliação e conhecimentos específicos', () => {
+  for (const titulo of ['ANEXO II - OBJETOS DE AVALIAÇÃO - POLÍCIA MILITAR',
+    'CONHECIMENTOS BÁSICOS E ESPECÍFICOS', 'CONHECIMENTOS ESPECÍFICOS PARA O CARGO DE SOLDADO']) {
+    const paginas = Array.from({ length: 20 }, (_, i) => 'Etapa ' + i + '\n' + 'Regras de inscricao e exames. '.repeat(50));
+    paginas[15] = titulo + '\n' + paginas[15];
+    const tamanho = paginas.join('\n').length;
+    assert.ok(tamanho > 25000 && tamanho < 45000);
+    const selecionadas = selecionarPaginas(paginas);
+    assert.ok(selecionadas.length < 20, titulo);
+    for (let i = 15; i < 20; i++) assert.ok(selecionadas.includes(i));
+  }
 });

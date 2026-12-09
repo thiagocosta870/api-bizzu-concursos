@@ -31,31 +31,39 @@ function chaveTexto(texto) {
 }
 
 function selecionarPaginas(paginas) {
-  if (paginas.join('\n').length <= 45000) return paginas.map((_, indice) => indice);
+  if (paginas.join('\n').length <= 25000) return paginas.map((_, indice) => indice);
   const chaves = paginas.map(chaveTexto);
-  // Títulos isolados evitam tratar citações no corpo ou índices pontilhados como seções.
+  // Títulos isolados evitam confundir citações e sumários pontilhados com a seção real.
   const prefixo = '(?:\\d+(?:\\.\\d+)*[.)]?\\s*[-–—:]?\\s*|anexo\\s+[\\divxlcdm]+\\s*[-–—:]?\\s*)?';
   const conteudo = new RegExp('^\\s*' + prefixo +
-    '(?:conteudo programatico|conteudos programaticos|objetos de avaliacao|programa das disciplinas)\\s*[:.]?\\s*$', 'm');
-  const cronograma = new RegExp('^\\s*' + prefixo +
-    'cronograma(?:\\s+(?:previsto|de atividades|de eventos|das provas|do concurso))?\\s*[:.]?\\s*$', 'm');
+    '(?:conteudos? programaticos?|objetos de avaliacao|programa das disciplinas|' +
+    'conhecimentos (?:basicos|gerais|especificos)(?: e (?:basicos|gerais|especificos))?)' +
+    '(?:[ \\t]*[-–—:/](?![ \\t]*\\d)[ \\t]*[^\\n.]{1,160}|[ \\t]+(?:d[oa]s?|para)[ \\t]+[^\\n.]{1,160})?[ \\t]*[:.]?[ \\t]*$', 'm');
   const inicioConteudo = chaves.findIndex(texto => conteudo.test(texto));
-  const inicioCronograma = chaves.findIndex(texto => cronograma.test(texto));
-  if (inicioConteudo < 0 || inicioCronograma < 0) return paginas.map((_, indice) => indice);
+  // Sem identificar o início com segurança, não arriscar eliminar o conteúdo.
+  if (inicioConteudo < 0) return paginas.map((_, indice) => indice);
 
-  // Manter toda a cauda inclui anexos e continuações de disciplinas sem inferir seu fim.
-  const inicioCauda = Math.min(inicioConteudo, inicioCronograma);
   const manter = new Set();
-  for (let indice = 0; indice < Math.min(5, paginas.length); indice++) manter.add(indice);
-  const dadosCriticos = /\b(?:cargos?|vagas?|escolaridade|niveis?|nivel|provas?|cronograma|anexos?|conteudos?|avaliacao|disciplinas?|conhecimentos?|direito|lingua|matematica)\b/;
-  let inicioPreservado = inicioCauda;
-  for (let indice = 5; indice < inicioCauda; indice++) {
-    if (!dadosCriticos.test(chaves[indice])) continue;
-    // Mantém também todas as continuações de tabelas e blocos de cargos/provas.
-    inicioPreservado = Math.max(5, indice - 1);
-    break;
+  const adicionarTrecho = (inicio, fim) => {
+    for (let i = Math.max(0, inicio); i <= Math.min(fim, paginas.length - 1); i++) manter.add(i);
+  };
+  adicionarTrecho(0, 4);
+  // Preservar TODA a cauda, inclusive o último anexo de outro órgão e continuações.
+  adicionarTrecho(inicioConteudo - 1, paginas.length - 1);
+  const quadro = new RegExp('^\\s*' + prefixo +
+    '(?:cronograma\\b|(?:quadro|distribuicao|estrutura) (?:d[aeo]s? )?(?:vagas|cargos|provas)\\b|' +
+    'cargos(?:\\s+e\\s+distribuicao\\s+de\\s+provas)?\\s*[:.]?\\s*$|' +
+    '(?:d[oa]s? )?(?:cargos e vagas|escolaridade|niveis de escolaridade)\\b)', 'm');
+  const dataProva = /\b(?:(?:data|aplicacao|realizacao)\s+(?:d[aeo]s?\s+)?provas?\b|provas?\s+(?:objetivas?|discursivas?)\s*[:–-]?\s*\d{1,2}[/.]\d{1,2})/;
+  for (let i = 5; i < inicioConteudo; i++) {
+    if (/\.{3,}/.test(chaves[i]) && !dataProva.test(chaves[i])) {
+      // Não preservar uma página apenas porque ela referencia o cronograma no sumário.
+      const semIndice = chaves[i].split('\n').filter(linha => !/\.{3,}/.test(linha)).join('\n');
+      if (!quadro.test(semIndice)) continue;
+    } else if (!quadro.test(chaves[i]) && !dataProva.test(chaves[i])) continue;
+    // Quadros e cronogramas têm contexto próprio; não promover todo o miolo a anexo.
+    adicionarTrecho(i - 1, i + 2);
   }
-  for (let indice = inicioPreservado; indice < paginas.length; indice++) manter.add(indice);
   return Array.from(manter).sort((a, b) => a - b);
 }
 

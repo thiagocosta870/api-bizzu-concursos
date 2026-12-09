@@ -77,7 +77,7 @@ before(async () => {
     chamadas.push({ conteudo: JSON.parse(opcoes.body), signal: opcoes.signal });
     const item = respostas.shift();
     assert.ok(item, 'Chamada adicional inesperada ao Gemini');
-    return { ok: item.status === 200, status: item.status, json: async () => item.corpo };
+    return { ok: item.status === 200, status: item.status, headers: new Headers(item.headers), json: async () => item.corpo };
   };
   server = require('../index').listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -265,7 +265,8 @@ test('RECITATION seguido de cota excedida retorna erro de cota', async () => {
     resposta('RECITATION'), { status: 429, corpo: { error: { message: 'Quota exceeded' } } },
   ]);
   assert.equal(resultado.status, 429);
-  assert.deepEqual(Object.keys(resultado.body), ['erro']);
+  assert.equal(resultado.body.codigo, 'GEMINI_COTA_EXCEDIDA');
+  assert.equal(resultado.body.retryAfterSegundos, 60);
   assert.equal(chamadas.length, 2);
 });
 
@@ -471,4 +472,127 @@ test('recorte de cargos inclui cabeçalhos de especialidades presentes no últim
   assert.match(recorte, /ANEXO FINAL CBM/);
   assert.match(recorte, /Tenente\/Cirurgia Geral/);
   assert.match(recorte, /Soldado do Corpo de Bombeiros Militar/);
+});
+
+
+test('cargos equivalentes ignoram pontuação e descrições redundantes sem perder quadro e especialidade', async () => {
+  const cargos = ['2º Tenente da Polícia Militar/Qopm', 'Soldado da Polícia Militar/Qpmg',
+    '2º Tenente da Polícia Militar/Qom/Clínica Geral', '2º Tenente da Polícia Militar/Qom/Cirurgia Geral',
+    'Soldado do Corpo de Bombeiros Militar'];
+  const casos = [
+    ['2º Tenente (Oficial da Polícia Militar QOPM)', cargos[0]],
+    ['Soldado (Praça da Polícia Militar QPMG)', cargos[1]],
+    ['2º Tenente (Oficial da Polícia Militar QOM) Clínica Geral', cargos[2]],
+    ['Cargo de Soldado - PM, QPMG', cargos[1]],
+  ];
+  for (const [cargoAlvo, cargo] of casos) {
+    const resultado = await enviar([resposta('STOP', { ...dados, cargo, cargosDisponiveis: cargos })], {
+      texto: 'Edital conjunto', cargoAlvo,
+    });
+    assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+    assert.equal(resultado.body.meta.totalMaterias, 1);
+  }
+  for (const cargoAlvo of ['2º Tenente', '2º Tenente da Polícia Militar/Qom',
+    'Soldado da Polícia Militar/QOPM', '2º Tenente do Corpo de Bombeiros Militar/Qopm']) {
+    const resultado = await enviar([resposta('STOP', { ...dados, cargo: '', cargoEncontrado: false, cargosDisponiveis: cargos })], {
+      texto: 'Edital conjunto', cargoAlvo,
+    });
+    assert.equal(resultado.status, 422);
+    assert.equal(resultado.body.codigo, 'CARGO_NAO_ENCONTRADO');
+  }
+});
+
+test('grafias duplicadas semanticamente não criam ambiguidade entre cargos idênticos', async () => {
+  const cargo = '2º Tenente da Polícia Militar/Qopm';
+  const resultado = await enviar([resposta('STOP', {
+    ...dados, cargo, cargosDisponiveis: [cargo, '2º Tenente (Oficial da Polícia Militar QOPM)'],
+  })], { texto: 'Edital PM', cargoAlvo: '2º Tenente (Oficial da Polícia Militar QOPM)' });
+  assert.equal(resultado.status, 200);
+});
+
+test('primeira chamada reduz PDF longo sem perder cabeçalho, data ou conteúdo até o último anexo', async () => {
+  const paginas = Array.from({ length: 80 }, (_, i) =>
+    'Etapa administrativa ' + i + '\n' +
+    Array.from({ length: 12 }, (_, j) => 'Inscricao, isencao de taxa, recursos e regras para provas, TAF, exames medicos e curso de formacao ' + j).join('\n'));
+  paginas[0] = 'CABECALHO_ORGAO\nCargo Delegado\n' + paginas[0];
+  paginas[18] = 'QUADRO DE PROVAS\nConhecimentos Gerais: 40 questoes\n' + paginas[18];
+  paginas[45] = 'CRONOGRAMA\nData da prova 20/12/2027\n' + paginas[45];
+  paginas[60] = 'ANEXO II - CONTEUDO PROGRAMATICO\nCONTEUDO_PRIMEIRO_ORGAO\n' + paginas[60];
+  paginas[79] = 'ANEXO FINAL CBM\nCONTEUDO_SEGUNDO_ORGAO_FINAL\n' + paginas[79];
+  const resultado = await enviar([resposta()], { pdfBase64: criarPdf(paginas).toString('base64'), cargoAlvo: 'Delegado' });
+  assert.equal(resultado.status, 200);
+  assert.equal(chamadas.length, 1);
+  const texto = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
+  assert.match(texto, /CABECALHO_ORGAO/);
+  assert.match(texto, /Conhecimentos Gerais: 40 questoes/);
+  assert.match(texto, /Data da prova 20\/12\/2027/);
+  assert.match(texto, /CONTEUDO_PRIMEIRO_ORGAO/);
+  assert.match(texto, /CONTEUDO_SEGUNDO_ORGAO_FINAL/);
+  assert.doesNotMatch(texto, /Etapa administrativa 30\b/);
+  assert.ok(texto.length < paginas.join('\n\n').length * 0.6);
+  for (let i = 60; i < 80; i++) assert.match(texto, new RegExp('\\[Página ' + (i + 1) + '\\]'));
+});
+
+test('503 faz um único retry após dois segundos e reutiliza payload e prazo', async () => {
+  const inicio = Date.now();
+  const resultado = await enviar([{ status: 503, corpo: { error: { message: 'Overloaded' } } }, resposta()]);
+  assert.equal(resultado.status, 200);
+  assert.equal(chamadas.length, 2);
+  assert.ok(Date.now() - inicio >= 2000);
+  assert.deepEqual(chamadas[0].conteudo, chamadas[1].conteudo);
+  assert.equal(chamadas[0].signal, chamadas[1].signal);
+});
+
+test('503 persistente na detecção de cargos não dispara um terceiro pedido', async () => {
+  respostas = Array.from({ length: 2 }, () => ({ status: 503, corpo: { error: { message: 'Unavailable' } } }));
+  const res = await fetchOriginal('http://127.0.0.1:' + server.address().port + '/admin/extrair-cargos', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin' },
+    body: JSON.stringify({ textoEdital: 'Edital público' }),
+  });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).erro, /sobrecarregado/);
+  assert.equal(chamadas.length, 2);
+});
+
+test('429 retorna código e Retry-After estruturados nas duas rotas, sem repetir chamadas', async () => {
+  for (const rota of ['extrair-edital', 'extrair-cargos']) {
+    for (const [retryAfter, esperado] of [[undefined, 60], ['17', 17], ['invalido', 60]]) {
+      const inicio = chamadas.length;
+      respostas = [{ status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {},
+        corpo: { error: { message: 'Quota exceeded' } } }];
+      const res = await fetchOriginal('http://127.0.0.1:' + server.address().port + '/admin/' + rota, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin' },
+        body: JSON.stringify({ texto: 'Edital público', cargoAlvo: 'Delegado' }),
+      });
+      assert.equal(res.status, 429);
+      const body = await res.json();
+      assert.match(body.erro, /Cota do Gemini excedida/);
+      assert.equal(body.codigo, 'GEMINI_COTA_EXCEDIDA');
+      assert.equal(body.retryAfterSegundos, esperado);
+      assert.equal(res.headers.get('retry-after'), String(esperado));
+      assert.equal(chamadas.length, inicio + 1);
+    }
+  }
+});
+
+
+test('detecção instrui cópia literal das barras e siglas originais sem inventar parênteses', async () => {
+  const nome = '2º Tenente da Polícia Militar/Qopm';
+  respostas = [resposta('STOP', { orgao: 'PM', cargos: [{ nome, nivel: 'Superior' }] })];
+  const resultado = await require('../geminiService').extrairCargos({ textoEdital: nome });
+  assert.equal(resultado.cargos[0].nome, nome);
+  const prompt = chamadas[0].conteudo.systemInstruction.parts[0].text;
+  assert.match(prompt, /literalmente como escrita no edital/);
+  assert.match(prompt, /Copie as barras \/ e siglas originais/);
+  assert.match(prompt, /Não reescreva a denominação nem acrescente parênteses/);
+});
+
+test('Retry-After em data HTTP retorna segundos restantes sem retry no servidor', async () => {
+  const instante = Date.now();
+  const retryAfter = new Date(instante + 90000).toUTCString();
+  const resultado = await enviar([{ status: 429, headers: { 'Retry-After': retryAfter }, corpo: {} }]);
+  assert.equal(resultado.status, 429);
+  assert.equal(resultado.body.codigo, 'GEMINI_COTA_EXCEDIDA');
+  assert.ok(resultado.body.retryAfterSegundos > 85 && resultado.body.retryAfterSegundos <= 90);
+  assert.equal(chamadas.length, 1);
 });
