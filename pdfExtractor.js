@@ -39,7 +39,10 @@ function selecionarPaginas(paginas) {
     '(?:conteudos? programaticos?|objetos de avaliacao|programa das disciplinas|' +
     'conhecimentos (?:basicos|gerais|especificos)(?: e (?:basicos|gerais|especificos))?)' +
     '(?:[ \\t]*[-–—:/](?![ \\t]*\\d)[ \\t]*[^\\n.]{1,160}|[ \\t]+(?:d[oa]s?|para)[ \\t]+[^\\n.]{1,160})?[ \\t]*[:.]?[ \\t]*$', 'm');
-  const inicioConteudo = chaves.findIndex(texto => conteudo.test(texto));
+  const inicioProgramatico = chaves.findIndex(texto => conteudo.test(texto));
+  const inicioAnexoII = chaves.findIndex(texto => /^\s*anexo\s+ii\s*$/m.test(texto));
+  const inicioConteudo = inicioProgramatico < 0 ? inicioAnexoII : inicioAnexoII < 0
+    ? inicioProgramatico : Math.min(inicioProgramatico, inicioAnexoII);
   // Sem identificar o início com segurança, não arriscar eliminar o conteúdo.
   if (inicioConteudo < 0) return paginas.map((_, indice) => indice);
 

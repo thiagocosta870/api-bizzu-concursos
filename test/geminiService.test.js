@@ -108,7 +108,7 @@ after(async () => {
 test('texto retorna o contrato de sucesso com origemExtracao e checklist completo', async () => {
   const resultado = await enviar([resposta()]);
   assert.equal(resultado.status, 200);
-  assert.deepEqual(Object.keys(resultado.body), ['orgao', 'cargo', 'nivel', 'dataProva', 'materias', 'meta']);
+  assert.deepEqual(Object.keys(resultado.body), ['orgao', 'cargo', 'nivel', 'dataProva', 'materias', 'avisosCompletude', 'meta']);
   assert.deepEqual(resultado.body.meta, {
     modelo: 'gemini-2.5-flash', totalMaterias: 1, totalAssuntos: 2, origemExtracao: 'texto',
   });
@@ -201,7 +201,7 @@ test('sucesso direto e retry conservam disciplinas discursivas, parênteses e da
         resultadoModelo.materias.map(materia => materia.nome + '\n' + materia.assuntos.join('\n')).join('\n'),
     });
     assert.equal(resultado.status, 200);
-    assert.deepEqual(Object.keys(resultado.body), ['orgao', 'cargo', 'nivel', 'dataProva', 'materias', 'meta']);
+    assert.deepEqual(Object.keys(resultado.body), ['orgao', 'cargo', 'nivel', 'dataProva', 'materias', 'avisosCompletude', 'meta']);
     assert.deepEqual(resultado.body.materias, resultadoModelo.materias);
     assert.equal(resultado.body.dataProva, '2027-12-20');
     assert.deepEqual(resultado.body.meta, {
@@ -822,4 +822,92 @@ test('JSON ainda inválido retorna 422 e erro sintático no diagnóstico', async
   assert.equal(log[1].finishReason, 'STOP');
   assert.equal(log[1].qtdCargosNoLote, 1);
   assert.match(log[1].parseError, /Unexpected|Expected/);
+});
+
+
+test('quadro de provas acusa matérias ausentes e assuntos vazios sem nova chamada', async () => {
+  const resultado = await enviar([resposta('STOP', {
+    ...dados,
+    disciplinasQuadroProvas: ['Direito Penal', 'Conhecimentos Específicos', 'Língua Estrangeira'],
+    materias: [{ nome: 'Direito Penal', assuntos: ['Crimes'] },
+      { nome: 'Conhecimentos Específicos', assuntos: [] }],
+  })]);
+  assert.equal(resultado.status, 200);
+  assert.deepEqual(resultado.body.avisosCompletude, [
+    'Matéria prevista no quadro de provas não extraída: Conhecimentos Específicos',
+    'Matéria prevista no quadro de provas não extraída: Língua Estrangeira',
+  ]);
+  assert.equal(chamadas.length, 1);
+  const prompt = chamadas[0].conteudo.systemInstruction.parts[0].text;
+  assert.match(prompt, /Protocolo obrigatório, passo 1/);
+  assert.match(prompt, /Protocolo obrigatório, passo 2/);
+  assert.match(prompt, /2° TENETE/);
+});
+
+test('lote exige ambos os idiomas e combina conhecimentos comuns e específicos na auditoria', async () => {
+  const base = { cargoSolicitado: 'Oficial', orgao: 'PM', cargo: 'Oficial', nivel: 'Superior', dataProva: '' };
+  const quadro = ['Língua Estrangeira (inglês ou espanhol)', 'Conhecimentos Específicos', 'Português'];
+  const materias = [
+    { nome: 'Língua Estrangeira - Inglês', assuntos: ['Reading'] },
+    { nome: 'Língua Estrangeira - Espanhol', assuntos: ['Lectura'] },
+    { nome: 'Conhecimentos Específicos', assuntos: ['Legislação militar'] },
+    { nome: 'Língua Portuguesa', assuntos: ['Interpretação'] },
+  ];
+  const completo = await enviarLote([resposta('STOP', { editais: [{
+    ...base, disciplinasQuadroProvas: quadro, materias,
+  }] })], { textoEdital: 'Quadro de provas e Anexo II', cargos: ['Oficial'] });
+  assert.equal(completo.status, 200);
+  assert.deepEqual(completo.body.editais[0].avisosCompletude, []);
+  assert.equal(chamadas.length, 1);
+  const incompleto = await enviarLote([resposta('STOP', { editais: [{
+    ...base, disciplinasQuadroProvas: quadro, materias: materias.filter(item => !item.nome.includes('Espanhol')),
+  }] })], { textoEdital: 'Quadro de provas e Anexo II', cargos: ['Oficial'] });
+  assert.equal(incompleto.status, 200);
+  assert.deepEqual(incompleto.body.editais[0].avisosCompletude,
+    ['Matéria prevista no quadro de provas não extraída: Língua Estrangeira (inglês ou espanhol)']);
+  const prompt = chamadas[1].conteudo.systemInstruction.parts[0].text;
+  assert.match(prompt, /Protocolo obrigatório, passo 1/);
+  assert.match(prompt, /Protocolo obrigatório, passo 2/);
+});
+
+test('nomes regionais e escopos específicos permanecem fiéis ao edital', async () => {
+  const materias = [
+    { nome: 'História de Pernambuco', assuntos: ['Período colonial'] },
+    { nome: 'Direitos Humanos e Legislação Extravagante', assuntos: ['Tratados'] },
+  ];
+  const resultado = await enviar([resposta('STOP', {
+    ...dados, disciplinasQuadroProvas: materias.map(item => item.nome), materias,
+  })]);
+  assert.equal(resultado.status, 200);
+  assert.deepEqual(resultado.body.materias, materias);
+  assert.deepEqual(resultado.body.avisosCompletude, []);
+  const prompt = chamadas[0].conteudo.systemInstruction.parts[0].text;
+  assert.match(prompt, /Nunca substitua História de Pernambuco/);
+  assert.doesNotMatch(prompt, /Catálogo de matérias existentes/);
+});
+
+test('PDF longo conserva início e fim do Anexo II mesmo com anexo de formulários depois', async () => {
+  const paginas = Array.from({ length: 65 }, (_, i) =>
+    'Página administrativa ' + i + '\n' + 'Inscrição e recursos. '.repeat(45));
+  paginas[2] = 'QUADRO DE PROVAS\nLíngua Estrangeira\nConhecimentos Específicos\n' + paginas[2];
+  paginas[42] = 'ANEXO II\nCONTEÚDO PROGRAMÁTICO\nLÍNGUA ESTRANGEIRA - INGLÊS\n' + paginas[42];
+  paginas[60] = 'CONHECIMENTOS ESPECÍFICOS DO ÚLTIMO CARGO\n' + paginas[60];
+  paginas[61] = 'MATÉRIA FINAL DO ANEXO II\n' + paginas[61];
+  paginas[62] = 'ANEXO III - MODELOS DE ATESTADO\n' + paginas[62];
+  const pdfBase64 = criarPdf(paginas).toString('base64');
+  const lote = await enviarLote([resposta('STOP', { editais: [{
+    cargoSolicitado: 'Oficial', orgao: 'PM', cargo: 'Oficial', nivel: 'Superior', dataProva: '',
+    disciplinasQuadroProvas: ['Conhecimentos Específicos'],
+    materias: [{ nome: 'Conhecimentos Específicos', assuntos: ['Matéria final'] }],
+  }] })], { pdfBase64, cargos: ['Oficial'] });
+  assert.equal(lote.status, 200, JSON.stringify(lote.body));
+  const textoLote = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
+  assert.match(textoLote, /MATÉRIA FINAL DO ANEXO II/);
+  assert.match(textoLote, /ANEXO III - MODELOS DE ATESTADO/);
+  const individual = await enviar([resposta('STOP', { ...dados, disciplinasQuadroProvas: ['Direito Penal'] })],
+    { pdfBase64, cargoAlvo: 'Delegado' });
+  assert.equal(individual.status, 200);
+  const textoIndividual = JSON.parse(chamadas[1].conteudo.contents[0].parts[0].text).texto;
+  assert.match(textoIndividual, /MATÉRIA FINAL DO ANEXO II/);
+  assert.match(textoIndividual, /ANEXO III - MODELOS DE ATESTADO/);
 });
