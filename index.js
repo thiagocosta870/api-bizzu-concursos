@@ -1,5 +1,5 @@
 const express = require('express');
-const { listarEditais, buscarEdital } = require('./editais');
+const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
@@ -21,33 +21,19 @@ app.get('/', (req, res) => {
 });
 
 app.get('/materias', async (req, res) => {
-  const editais = await listarEditais();
-  const nomesDasMaterias = new Set([
-    "Matemática",
-    "Inglês",
-    "Estatística"
-  ]);
-  
-  editais.forEach(edital => {
-    edital.materias.forEach(materia => {
-      if (materia.nome.trim()) nomesDasMaterias.add(materia.nome);
-    });
-  });
-
-  const listaOrganizada = Array.from(nomesDasMaterias).sort();
-  res.json(listaOrganizada);
+  res.status(200).json(await listarMaterias());
 });
 
 app.get('/editais', async (req, res) => {
-  res.json(await listarEditais());
+  res.status(200).json(await listarEditais());
 });
 
 app.get('/editais/:id', async (req, res) => {
   const editalEncontrado = await buscarEdital(req.params.id);
   if (editalEncontrado) {
-    res.json(editalEncontrado); 
+    res.status(200).json(editalEncontrado);
   } else {
-    res.status(404).json({ erro: 'Concurso não encontrado' });
+    res.status(404).json({ erro: 'Edital não encontrado' });
   }
 });
 

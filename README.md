@@ -25,9 +25,9 @@ Execute `npm test` para verificar o extrator de PDF real e os fluxos HTTP com Fi
 | Método | Caminho | Resposta |
 | --- | --- | --- |
 | GET | `/` | Mensagem de disponibilidade. |
-| GET | `/editais` | Editais com IDs numéricos em ordem crescente. |
-| GET | `/editais/:id` | Edital encontrado ou 404. |
-| GET | `/materias` | Nomes únicos ordenados, incluindo Matemática, Inglês e Estatística. |
+| GET | `/editais` | Array de `{ id, orgao, cargo, nivel, dataProva }` (todos string; `id` = ID do documento). Ignora apenas `ativo === false`. Legados com `id` numérico primeiro, em ordem crescente. |
+| GET | `/editais/:id` | Busca por ID do documento ou pelo campo `id` legado (numérico). Retorna o resumo + `materias: [{ nome, assuntos: string[] }]`, com `dataProva` em `YYYY-MM-DD` ou `""`. 404 `{ "erro": "Edital não encontrado" }`. |
+| GET | `/materias` | `string[]` com os `nome` da coleção `disciplinas`, sem duplicatas e em ordem alfabética (pt-BR). |
 | POST | `/admin/extrair-edital` | Dados extraídos e normalizados, com metadados. |
 | OPTIONS | Todos os caminhos | Preflight CORS com status 200. |
 
