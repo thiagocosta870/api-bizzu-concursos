@@ -754,3 +754,72 @@ test('recorte longo de cargos preserva cabeçalhos de conteúdo e quadro de prov
     assert.ok(recorte.includes(titulo), titulo);
   }
 });
+
+
+const editalLoteJson = {
+  cargoSolicitado: 'Delegado', orgao: 'PC', cargo: 'Delegado', nivel: 'Superior', dataProva: '',
+  materias: [{ nome: 'Português', assuntos: ["Funções do 'que' e do 'se'"] }],
+};
+
+test('lote aceita cercas markdown, texto externo e vírgulas finais sem alterar strings', async () => {
+  const cerca = String.fromCharCode(96).repeat(3);
+  const raw = 'Aqui está o resultado:\n' + cerca + 'json\n' +
+    '{"editais":[{"cargoSolicitado":"Delegado","orgao":"PC","cargo":"Delegado",' +
+    '"nivel":"Superior","dataProva":"","materias":[{"nome":"Português",' +
+    '"assuntos":["Funções do \'que\' e do \'se\'", "Pontuação ,} em exemplos",],},],},],}\n' +
+    cerca + '\nFim da resposta.';
+  const item = resposta();
+  item.corpo.candidates[0].content.parts[0].text = raw;
+  const resultado = await enviarLote([item], { textoEdital: 'Edital', cargos: ['Delegado'] });
+  assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+  assert.deepEqual(resultado.body.editais[0].materias[0].assuntos,
+    ["Funções do 'que' e do 'se'", 'Pontuação ,} em exemplos']);
+  assert.match(chamadas[0].conteudo.systemInstruction.parts[0].text, /Funções do 'que' e do 'se'/);
+  assert.equal(chamadas[0].conteudo.generationConfig.maxOutputTokens, 32768);
+});
+
+test('lote aceita array direto e objeto único como raiz', async () => {
+  for (const raw of [JSON.stringify([editalLoteJson]), JSON.stringify(editalLoteJson)]) {
+    const item = resposta();
+    item.corpo.candidates[0].content.parts[0].text = raw;
+    const resultado = await enviarLote([item], { textoEdital: 'Edital', cargos: ['Delegado'] });
+    assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+    assert.deepEqual(resultado.body.editais[0].materias[0].assuntos, editalLoteJson.materias[0].assuntos);
+  }
+});
+
+test('JSON truncado por MAX_TOKENS gera 422 com código e diagnóstico do trecho retornado', async () => {
+  const raw = '{"editais":[{"cargoSolicitado":"Delegado","materias":[';
+  const item = resposta('MAX_TOKENS');
+  item.corpo.candidates[0].content.parts[0].text = raw;
+  respostas = [item];
+  await assert.rejects(require('../geminiService').extrairEditaisLote({ textoEdital: 'Edital', cargos: ['Delegado'] }), error => {
+    assert.equal(error.status, 422);
+    assert.equal(error.code, 'GEMINI_JSON_INVALIDO');
+    assert.equal(error.detalhes.finishReason, 'MAX_TOKENS');
+    assert.equal(error.detalhes.qtdCargosNoLote, 1);
+    assert.equal(error.detalhes.tamanhoRespostaChars, raw.length);
+    assert.equal(error.detalhes.trechoInicio, raw);
+    assert.equal(error.detalhes.trechoFim, raw);
+    assert.match(error.detalhes.parseError, /limite de tokens/);
+    return true;
+  });
+  assert.equal(logs.find(([mensagem]) => mensagem === 'JSON do lote inválido:')[1].finishReason, 'MAX_TOKENS');
+  const apiItem = resposta('MAX_TOKENS');
+  apiItem.corpo.candidates[0].content.parts[0].text = raw;
+  const resultado = await enviarLote([apiItem], { textoEdital: 'Edital', cargos: ['Delegado'] });
+  assert.equal(resultado.status, 422);
+  assert.equal(resultado.body.codigo, 'GEMINI_JSON_INVALIDO');
+});
+
+test('JSON ainda inválido retorna 422 e erro sintático no diagnóstico', async () => {
+  const item = resposta();
+  item.corpo.candidates[0].content.parts[0].text = 'prefixo {"editais":[} sufixo';
+  const resultado = await enviarLote([item], { textoEdital: 'Edital', cargos: ['Delegado'] });
+  assert.equal(resultado.status, 422);
+  assert.equal(resultado.body.codigo, 'GEMINI_JSON_INVALIDO');
+  const log = logs.find(([mensagem]) => mensagem === 'JSON do lote inválido:');
+  assert.equal(log[1].finishReason, 'STOP');
+  assert.equal(log[1].qtdCargosNoLote, 1);
+  assert.match(log[1].parseError, /Unexpected|Expected/);
+});

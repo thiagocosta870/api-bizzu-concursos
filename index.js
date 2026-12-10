@@ -116,9 +116,10 @@ app.use((error, req, res, next) => {
       erro: error.mensagemPublica || 'Falha ao processar as notificações.',
     });
   }
+  const rotaLote = req.route?.path === '/admin/extrair-editais-lote';
   const rotaCargos = req.route?.path === '/admin/extrair-cargos';
   const rotaAdmin = req.route?.path === '/admin/extrair-edital' ||
-    req.route?.path === '/admin/extrair-editais-lote' || rotaCargos;
+    rotaLote || rotaCargos;
   console.error(rotaCargos ? 'Falha ao detectar os cargos:' : rotaAdmin ? 'Falha ao extrair o edital:' : 'Falha ao carregar os editais:', {
     name: ocultarCredenciais(error?.name),
     code: ocultarCredenciais(error?.code),
@@ -129,10 +130,12 @@ app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
   if (rotaAdmin) {
     if (error.type === 'entity.too.large') {
-      return res.status(413).json({ erro: 'O JSON excede o limite de 4.5 MB. Reduza o texto ou PDF em base64.' });
+      return res.status(413).json({ erro: 'O JSON excede o limite de 4.5 MB. Reduza o texto ou PDF em base64.',
+        ...(rotaLote ? { codigo: 'PAYLOAD_MUITO_GRANDE' } : {}) });
     }
     if (error.type === 'entity.parse.failed') {
-      return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
+      return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.',
+        ...(rotaLote ? { codigo: 'JSON_REQUISICAO_INVALIDO' } : {}) });
     }
     if (error.code === 'GEMINI_COTA_EXCEDIDA') {
       const retryAfterSegundos = Number.isFinite(error.retryAfterSegundos) && error.retryAfterSegundos >= 0
@@ -151,8 +154,9 @@ app.use((error, req, res, next) => {
         cargosDisponiveis: Array.from(new Set((error.cargosDisponiveis || []).filter(cargo => typeof cargo === 'string' && cargo.trim()))),
       });
     }
-    return res.status(error.status || 500).json({
+    return res.status(rotaLote && error.code === 'GEMINI_JSON_INVALIDO' ? 422 : error.status || 500).json({
       erro: error.mensagemPublica || 'Falha ao extrair o edital. Tente novamente.',
+      ...(rotaLote ? { codigo: error.code || 'ERRO_EXTRACAO_LOTE' } : {}),
     });
   }
   if (error.status) return next(error);
