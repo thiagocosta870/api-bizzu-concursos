@@ -313,7 +313,7 @@ test('extrairCargos envia configuração simples, parts preenchidos e normaliza 
   assert.ok(pedido.contents[0].parts.every(part => part.text?.trim() || part.inlineData?.data));
   assert.deepEqual(resultado.cargos.map(item => item.nivel), ['', '', '', 'Superior', '']);
   assert.deepEqual(Object.keys(resultado), ['orgao', 'cargos', 'meta']);
-  assert.deepEqual(resultado.meta, { modelo: 'gemini-2.5-flash', totalCargos: 5, origemExtracao: 'texto' });
+  assert.deepEqual(resultado.meta, { modelo: 'gemini-2.5-flash', totalCargos: 5, origemExtracao: 'texto', cargosIgnoradosSemConteudo: [] });
 });
 
 
@@ -704,4 +704,53 @@ test('429 do lote mantém resposta estruturada e não repete chamada', async () 
   assert.equal(resultado.body.codigo, 'GEMINI_COTA_EXCEDIDA');
   assert.equal(resultado.body.retryAfterSegundos, 60);
   assert.equal(chamadas.length, 1);
+});
+
+
+test('detecção só anuncia cargos com conteúdo e normaliza os ignorados sem alterar cargos', async () => {
+  respostas = [resposta('STOP', {
+    orgao: 'PM e CBM', cargos: [
+      { nome: 'Soldado da Polícia Militar/QPMG', nivel: 'Médio' },
+      { nome: 'Oficial da Polícia Militar/QOPM', nivel: 'Superior' },
+    ],
+    cargosIgnoradosSemConteudo: [
+      '  Soldado  do Corpo de Bombeiros Militar  ',
+      'soldado do corpo de bombeiros militar',
+      ' SOLDADO DA POLICIA MILITAR/QPMG ',
+      'Oficial da Polícia Militar/QOPM',
+    ],
+  })];
+  const resultado = await require('../geminiService').extrairCargos({ textoEdital: 'Edital PM e CBM com anexos' });
+  assert.deepEqual(resultado.cargos, [
+    { nome: 'Soldado da Polícia Militar/QPMG', nivel: 'Médio' },
+    { nome: 'Oficial da Polícia Militar/QOPM', nivel: 'Superior' },
+  ]);
+  assert.deepEqual(resultado.meta.cargosIgnoradosSemConteudo,
+    ['Soldado do Corpo de Bombeiros Militar']);
+  assert.equal(resultado.meta.totalCargos, 2);
+  const prompt = chamadas[0].conteudo.systemInstruction.parts[0].text;
+  assert.match(prompt, /SOMENTE cargos cujas disciplinas ou matérias da prova estejam efetivamente presentes/);
+  assert.match(prompt, /IGNORE e NÃO inclua em cargos quem aparece só em portaria/);
+  assert.match(prompt, /Conhecimentos Comuns para todos os cargos/);
+  assert.match(prompt, /cargosIgnoradosSemConteudo/);
+  assert.deepEqual(logs.find(([mensagem]) => mensagem === 'Detecção de cargos concluída:')[1].cargosIgnoradosSemConteudo,
+    resultado.meta.cargosIgnoradosSemConteudo);
+});
+
+test('recorte longo de cargos preserva cabeçalhos de conteúdo e quadro de provas até a última página', async () => {
+  const linhas = Array.from({ length: 800 }, (_, indice) =>
+    'Rotina administrativa ' + indice + ': inscricao, pagamento, recursos e etapas burocraticas.');
+  assert.ok(linhas.join('\n').length > 45000);
+  linhas[30] = 'QUADRO DE PROVAS - SOLDADO DA POLICIA MILITAR';
+  linhas[180] = 'Conteúdo Programático - Polícia Militar';
+  linhas[300] = 'Conhecimentos Básicos e Específicos - QOPM';
+  linhas[430] = 'Objetos de Avaliação - Corpo de Bombeiros Militar';
+  linhas[790] = 'CONHECIMENTOS COMUNS PARA TODOS OS CARGOS';
+  respostas = [resposta('STOP', { orgao: 'PM e CBM', cargos: [] })];
+  await require('../geminiService').extrairCargos({ textoEdital: linhas.join('\n') });
+  const recorte = JSON.parse(chamadas[0].conteudo.contents[0].parts[0].text).texto;
+  assert.ok(recorte.length < linhas.join('\n').length);
+  for (const titulo of [linhas[30], linhas[180], linhas[300], linhas[430], linhas[790]]) {
+    assert.ok(recorte.includes(titulo), titulo);
+  }
 });

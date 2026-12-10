@@ -69,7 +69,7 @@ test('rota exige autenticação administrativa antes de consultar Gemini', async
 test('texto curto sem cargoAlvo retorna órgão, cargos com nomes exatos e metadados', async () => {
   const resultado = await enviar({ textoEdital: 'EDITAL Câmara Municipal\nTÉCNICO LEGISLATIVO/ADMINISTRATIVA' }, [resposta()]);
   assert.equal(resultado.status, 200);
-  assert.deepEqual(resultado.body, { ...esperado, meta: { modelo: 'gemini-2.5-flash', totalCargos: 2, origemExtracao: 'texto' } });
+  assert.deepEqual(resultado.body, { ...esperado, meta: { modelo: 'gemini-2.5-flash', totalCargos: 2, origemExtracao: 'texto', cargosIgnoradosSemConteudo: [] } });
   const pedido = chamadas[0].conteudo;
   assert.match(chamadas[0].url, /gemini-2\.5-flash:generateContent$/);
   assert.equal(JSON.parse(pedido.contents[0].parts[0].text).texto, 'EDITAL Câmara Municipal\nTÉCNICO LEGISLATIVO/ADMINISTRATIVA');
@@ -81,7 +81,7 @@ test('texto curto sem cargoAlvo retorna órgão, cargos com nomes exatos e metad
 test('aceita alias texto e deduplica cargos sem modificar capitalização ou especialidade', async () => {
   const cargos = [...esperado.cargos, { nome: ' técnico legislativo/administrativa ', nivel: 'Médio' }];
   assert.deepEqual((await enviar({ texto: 'Edital' }, [resposta({ ...esperado, cargos })])).body,
-    { ...esperado, meta: { modelo: 'gemini-2.5-flash', totalCargos: 2, origemExtracao: 'texto' } });
+    { ...esperado, meta: { modelo: 'gemini-2.5-flash', totalCargos: 2, origemExtracao: 'texto', cargosIgnoradosSemConteudo: [] } });
 });
 
 test('valida presença, tipos, base64, assinatura e tamanho antes de chamar Gemini', async () => {
@@ -119,7 +119,7 @@ test('recorte longo preserva introdução, quadro de vagas e cabeçalhos finais'
 
 test('nível desconhecido é vazio e conteúdo inválido ou truncado não é aceito', async () => {
   assert.deepEqual((await enviar({ textoEdital: 'Edital' }, [resposta({ orgao: '', cargos: [] })])).body,
-    { orgao: '', cargos: [], meta: { modelo: 'gemini-2.5-flash', totalCargos: 0, origemExtracao: 'texto' } });
+    { orgao: '', cargos: [], meta: { modelo: 'gemini-2.5-flash', totalCargos: 0, origemExtracao: 'texto', cargosIgnoradosSemConteudo: [] } });
   assert.equal((await enviar({ textoEdital: 'Edital' }, [resposta({ orgao: '', cargos: [{ nome: 'Analista', nivel: '' }] })])).status, 200);
   assert.equal((await enviar({ textoEdital: 'Edital' }, [resposta({ orgao: '', cargos: [{ nome: 'Analista', nivel: 'inventado' }] })])).status, 502);
   assert.equal((await enviar({ textoEdital: 'Edital' }, [resposta(esperado, 'MAX_TOKENS')])).status, 502);
