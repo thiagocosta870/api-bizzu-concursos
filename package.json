@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/extrairCargos.test.js test/pdfExtractor.test.js test/geminiService.test.js test/notificationService.test.js test/dashboardService.test.js test/editais.test.js"
+    "test": "node --test test/extrairCargos.test.js test/pdfExtractor.test.js test/geminiService.test.js test/notificationService.test.js test/dashboardService.test.js test/editais.test.js test/openapi.test.js"
   },
   "keywords": [],
   "author": "",
@@ -15,6 +15,7 @@
     "express": "^5.2.1",
     "firebase-admin": "^13.10.0",
     "google-auth-library": "^11.4.0",
+    "swagger-ui-express": "^5.0.1",
     "unpdf": "^3.0.0"
   }
 }

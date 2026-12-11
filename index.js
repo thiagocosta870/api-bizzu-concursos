@@ -1,4 +1,6 @@
 const express = require('express');
+const swaggerUi = require('swagger-ui-express');
+const openapi = require('./docs/openapi');
 const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
@@ -14,6 +16,13 @@ app.use((req, res, next) => {
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
 });
+
+app.get('/api-docs.json', (req, res) => res.json(openapi));
+app.get('/api-docs', (req, res) => {
+  const html = swaggerUi.generateHTML(openapi).replace('<head>', '<head><base href="/api-docs/">');
+  res.type('html').send(html);
+});
+app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openapi));
 
 
 app.get('/', (req, res) => {
