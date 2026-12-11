@@ -6,7 +6,7 @@ const { criarPdf } = require('./helpers/pdf');
 const fetchOriginal = global.fetch;
 const infoOriginal = console.info;
 const errorOriginal = console.error;
-const variaveis = ['GEMINI_API_KEY', 'GEMINI_MODEL', 'ADMIN_EMAILS'];
+const variaveis = ['GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_FALLBACK_MODEL', 'ADMIN_EMAILS'];
 const ambienteOriginal = Object.fromEntries(variaveis.map(nome => [nome, process.env[nome]]));
 const dados = {
   cargoEncontrado: true,
@@ -65,7 +65,8 @@ async function enviar(sequencia, body = { texto: 'Edital publico', cargoAlvo: 'D
 
 before(async () => {
   process.env.GEMINI_API_KEY = 'CHAVE_SECRETA_DE_TESTE';
-  process.env.GEMINI_MODEL = 'gemini-2.5-flash';
+  process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.8-flash';
   process.env.ADMIN_EMAILS = 'admin@example.com';
   const firebase = require('../firebaseAdmin');
   firebase.obterAuth = () => ({ verifyIdToken: async () => ({ email: 'admin@example.com' }) });
@@ -74,7 +75,7 @@ before(async () => {
   console.error = (...args) => logs.push(args);
   global.fetch = async (url, opcoes) => {
     assert.ok(url.startsWith('https://generativelanguage.googleapis.com/'));
-    chamadas.push({ conteudo: JSON.parse(opcoes.body), signal: opcoes.signal });
+    chamadas.push({ modelo: url.match(/\/models\/([^:]+):/)?.[1], conteudo: JSON.parse(opcoes.body), signal: opcoes.signal });
     const item = respostas.shift();
     assert.ok(item, 'Chamada adicional inesperada ao Gemini');
     return { ok: item.status === 200, status: item.status, headers: new Headers(item.headers), json: async () => item.corpo };
@@ -92,6 +93,11 @@ beforeEach(() => {
 afterEach(() => {
   assert.equal(respostas.length, 0);
   assert.ok(!JSON.stringify(logs).includes('CHAVE_SECRETA_DE_TESTE'));
+  for (const { conteudo } of chamadas) {
+    for (const parametro of ['temperature', 'topP', 'topK', 'top_p', 'top_k']) {
+      assert.ok(!Object.hasOwn(conteudo.generationConfig, parametro), parametro);
+    }
+  }
 });
 
 after(async () => {
@@ -110,16 +116,94 @@ test('texto retorna o contrato de sucesso com origemExtracao e checklist complet
   assert.equal(resultado.status, 200);
   assert.deepEqual(Object.keys(resultado.body), ['orgao', 'cargo', 'nivel', 'dataProva', 'materias', 'avisosCompletude', 'meta']);
   assert.deepEqual(resultado.body.meta, {
-    modelo: 'gemini-2.5-flash', totalMaterias: 1, totalAssuntos: 2, origemExtracao: 'texto',
+    modelo: 'gemini-3.8-flash', totalMaterias: 1, totalAssuntos: 2, origemExtracao: 'texto',
   });
   assert.deepEqual(resultado.body.materias, dados.materias);
   const config = chamadas[0].conteudo.generationConfig;
   assert.equal(config.maxOutputTokens, 32768);
-  assert.equal(config.temperature, 0.1);
+  assert.ok(!Object.hasOwn(config, 'temperature'));
+  assert.equal(config.responseMimeType, 'application/json');
+  assert.ok(config.responseSchema);
   assert.equal(config.thinkingConfig.thinkingBudget, 1024);
   assert.match(chamadas[0].conteudo.systemInstruction.parts[0].text, /cobertura integral/);
   conferirRegrasFidelidade(chamadas[0].conteudo.systemInstruction.parts[0].text);
   assert.ok(logs.some(([, detalhe]) => detalhe?.origemExtracao === 'texto'));
+});
+
+test('modelo padrão 3.8 usa 3.5 Flash-Lite após 404 e registra o modelo que respondeu', async () => {
+  const anterior = process.env.GEMINI_MODEL;
+  const fallbackAnterior = process.env.GEMINI_FALLBACK_MODEL;
+  delete process.env.GEMINI_MODEL;
+  delete process.env.GEMINI_FALLBACK_MODEL;
+  try {
+    const resultado = await enviar([{ status: 404, corpo: { error: { message: 'Model not found' } } }, resposta()]);
+    assert.equal(resultado.status, 200);
+    assert.deepEqual(chamadas.map(chamada => chamada.modelo), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.equal(resultado.body.meta.modelo, 'gemini-3.5-flash-lite');
+    assert.ok(logs.some(entrada => entrada[0] === 'Gemini: modelo que respondeu.' &&
+      entrada[1]?.modelo === 'gemini-3.5-flash-lite'));
+  } finally {
+    process.env.GEMINI_MODEL = anterior;
+    process.env.GEMINI_FALLBACK_MODEL = fallbackAnterior;
+  }
+});
+
+test('fallback configurado cobre cota e não é usado para erro de conteúdo', async () => {
+  process.env.GEMINI_MODEL = 'modelo-principal';
+  process.env.GEMINI_FALLBACK_MODEL = 'modelo-reserva';
+  try {
+    const sucesso = await enviar([{ status: 429, corpo: { error: { message: 'Quota exceeded' } } }, resposta()]);
+    assert.equal(sucesso.status, 200);
+    assert.deepEqual(chamadas.map(chamada => chamada.modelo), ['modelo-principal', 'modelo-reserva']);
+    assert.equal(sucesso.body.meta.modelo, 'modelo-reserva');
+    chamadas = [];
+    const erro = await enviar([{ status: 400, corpo: { error: { message: 'Bad content' } } }]);
+    assert.equal(erro.status, 400);
+    assert.deepEqual(chamadas.map(chamada => chamada.modelo), ['modelo-principal']);
+  } finally {
+    process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+    process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.8-flash';
+  }
+});
+
+test('503 persistente no 3.8 aciona 3.5 Flash-Lite após o retry existente', async () => {
+  process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+  try {
+    const resultado = await enviar([
+      { status: 503, corpo: { error: { message: 'Overloaded' } } },
+      { status: 503, corpo: { error: { message: 'Overloaded' } } },
+      resposta(),
+    ]);
+    assert.equal(resultado.status, 200);
+    assert.deepEqual(chamadas.map(chamada => chamada.modelo),
+      ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.equal(resultado.body.meta.modelo, 'gemini-3.5-flash-lite');
+  } finally {
+    process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+    process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.8-flash';
+  }
+});
+
+test('divide blocos longos e listas de leis sem separar artigos da mesma norma', async () => {
+  const textoLongo = 'Princípios gerais do processo administrativo e sua aplicação aos atos da Administração Pública. ' +
+    'Competência administrativa, delegação e avocação em diferentes órgãos e entidades. ' +
+    'Motivação, finalidade e forma dos atos administrativos no exercício da função pública. ' +
+    'Controle interno e externo dos atos administrativos em cada etapa do procedimento.';
+  const resultado = await enviar([resposta('STOP', { ...dados, materias: [{
+    nome: 'Direito Administrativo', assuntos: [
+      textoLongo,
+      'Lei nº 14.133/2021 - Nova Lei de Licitações; Decreto nº 10.024/2019 - Pregão eletrônico; Lei nº 8.112/1990 (arts. 1º; 2º e incisos I a IV)',
+      '1.', 'Página 3 de 20',
+    ],
+  }] })]);
+  assert.equal(resultado.status, 200);
+  const assuntos = resultado.body.materias[0].assuntos;
+  assert.equal(assuntos.length, 7);
+  assert.equal(assuntos[0], 'Princípios gerais do processo administrativo e sua aplicação aos atos da Administração Pública.');
+  assert.ok(assuntos.includes('Lei nº 14.133/2021 - Nova Lei de Licitações'));
+  assert.ok(assuntos.includes('Lei nº 8.112/1990 (arts. 1º; 2º e incisos I a IV)'));
+  assert.equal(resultado.body.meta.totalAssuntos, 7);
 });
 
 test('PDF textual inteiro é extraído no Node e combinado ao texto colado', async () => {
@@ -154,13 +238,13 @@ test('PDF com imagem e PDF corrompido mantêm envio inlineData', async () => {
   }
 });
 
-test('RECITATION faz um retry a 0.35 com instrução de normalização e mesmo documento', async () => {
+test('RECITATION repete sem temperatura e com instrução de normalização e mesmo documento', async () => {
   const resultado = await enviar([resposta('RECITATION'), resposta()]);
   assert.equal(resultado.status, 200);
   assert.equal(chamadas.length, 2);
   const [primeira, segunda] = chamadas;
-  assert.equal(primeira.conteudo.generationConfig.temperature, 0.1);
-  assert.equal(segunda.conteudo.generationConfig.temperature, 0.35);
+  assert.ok(!Object.hasOwn(primeira.conteudo.generationConfig, 'temperature'));
+  assert.ok(!Object.hasOwn(segunda.conteudo.generationConfig, 'temperature'));
   assert.equal(segunda.conteudo.generationConfig.maxOutputTokens, 32768);
   assert.equal(primeira.signal, segunda.signal);
   assert.deepEqual(segunda.conteudo.contents, primeira.conteudo.contents);
@@ -205,7 +289,7 @@ test('sucesso direto e retry conservam disciplinas discursivas, parênteses e da
     assert.deepEqual(resultado.body.materias, resultadoModelo.materias);
     assert.equal(resultado.body.dataProva, '2027-12-20');
     assert.deepEqual(resultado.body.meta, {
-      modelo: 'gemini-2.5-flash', totalMaterias: 4, totalAssuntos: 4, origemExtracao: 'texto',
+      modelo: 'gemini-3.8-flash', totalMaterias: 4, totalAssuntos: 4, origemExtracao: 'texto',
     });
   }
 });
@@ -234,7 +318,7 @@ test('fallback thinkingConfig e retry RECITATION compõem no máximo três chama
   assert.equal(chamadas.length, 3);
   assert.ok(!Object.hasOwn(chamadas[1].conteudo.generationConfig, 'thinkingConfig'));
   assert.ok(!Object.hasOwn(chamadas[2].conteudo.generationConfig, 'thinkingConfig'));
-  assert.equal(chamadas[2].conteudo.generationConfig.temperature, 0.35);
+  assert.ok(!Object.hasOwn(chamadas[2].conteudo.generationConfig, 'temperature'));
   assert.equal(chamadas[0].signal, chamadas[2].signal);
 });
 
@@ -304,7 +388,7 @@ test('extrairCargos envia configuração simples, parts preenchidos e normaliza 
   const resultado = await require('../geminiService').extrairCargos({ textoEdital: 'Edital com cargos A, B, C, D e E.' });
   const pedido = chamadas[0].conteudo;
   assert.deepEqual(pedido.generationConfig, {
-    temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 8192,
+    responseMimeType: 'application/json', maxOutputTokens: 8192,
   });
   assert.ok(!Object.hasOwn(pedido.generationConfig, 'responseSchema'));
   assert.ok(!Object.hasOwn(pedido.generationConfig, 'thinkingConfig'));
@@ -313,7 +397,7 @@ test('extrairCargos envia configuração simples, parts preenchidos e normaliza 
   assert.ok(pedido.contents[0].parts.every(part => part.text?.trim() || part.inlineData?.data));
   assert.deepEqual(resultado.cargos.map(item => item.nivel), ['', '', '', 'Superior', '']);
   assert.deepEqual(Object.keys(resultado), ['orgao', 'cargos', 'meta']);
-  assert.deepEqual(resultado.meta, { modelo: 'gemini-2.5-flash', totalCargos: 5, origemExtracao: 'texto', cargosIgnoradosSemConteudo: [] });
+  assert.deepEqual(resultado.meta, { modelo: 'gemini-3.8-flash', totalCargos: 5, origemExtracao: 'texto', cargosIgnoradosSemConteudo: [] });
 });
 
 

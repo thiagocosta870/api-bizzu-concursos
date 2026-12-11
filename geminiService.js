@@ -1,6 +1,12 @@
 const { setTimeout: aguardar } = require('node:timers/promises');
 const { extrairTextoPdf } = require('./pdfExtractor');
 
+function modeloPrincipal() { return process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash'; }
+function modeloAlternativo() {
+  const configurado = process.env.GEMINI_FALLBACK_MODEL?.trim();
+  return /^(?:none|off)$/i.test(configurado) ? '' : configurado || 'gemini-3.5-flash-lite';
+}
+
 const responseSchema = {
   type: 'OBJECT',
   required: ['cargoEncontrado', 'cargosDisponiveis', 'orgao', 'cargo', 'nivel', 'dataProva', 'materias'],
@@ -211,6 +217,39 @@ function auditarCompletude(disciplinas, materias) {
   return Array.from(avisos);
 }
 
+const referenciaNorma = /\b(?:lei|decreto(?:-lei)?|c[oó]digo|resolu[cç][aã]o|emenda(?:\s+constitucional)?)\b/i;
+
+function separarPontoEVirgula(texto) {
+  const partes = [];
+  let inicio = 0;
+  let profundidade = 0;
+  for (let i = 0; i < texto.length; i++) {
+    if (texto[i] === '(') profundidade++;
+    else if (texto[i] === ')') profundidade = Math.max(0, profundidade - 1);
+    else if (texto[i] === ';' && profundidade === 0) {
+      partes.push(texto.slice(inicio, i).trim());
+      inicio = i + 1;
+    }
+  }
+  partes.push(texto.slice(inicio).trim());
+  return partes.filter(Boolean);
+}
+
+function dividirAssunto(texto) {
+  const partes = separarPontoEVirgula(texto);
+  const variasNormas = partes.filter(parte => referenciaNorma.test(parte)).length > 1;
+  const dividirLista = partes.length > 1 && (variasNormas ||
+    (texto.length > 220 && !referenciaNorma.test(texto) &&
+      partes.every(parte => !/^(?:art\.?|artigo|inciso|§|\d+[º°]?)\b/i.test(parte))));
+  const itens = dividirLista ? partes : [texto];
+  return itens.flatMap(item => {
+    // Não cortar uma referência legal longa no meio de artigos ou incisos.
+    if (item.length <= 280 || referenciaNorma.test(item)) return [item];
+    const frases = item.split(/(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])/u).filter(Boolean);
+    return frases.length > 1 ? frases : [item];
+  });
+}
+
 function normalizarResultado(dados, modelo, origemExtracao) {
   if (!dados || typeof dados !== 'object' || Array.isArray(dados)) {
     throw falha(502, 'O Gemini retornou um edital em formato inválido. Tente novamente.');
@@ -222,11 +261,15 @@ function normalizarResultado(dados, modelo, origemExtracao) {
     const chave = chaveNome(nome);
     const existente = materiasPorNome.get(chave) || { nome, assuntos: new Map() };
     for (const item of Array.isArray(materia.assuntos) ? materia.assuntos : []) {
-      const assunto = textoLimpo(item).replace(/^[-•]\s+/, '')
+      const texto = textoLimpo(item).replace(/^[-•]\s+/, '')
         .replace(/^\d{1,3}(?:\.\d{1,3})*[.)]?\s+/, '').trim();
-      if (!assunto || /^\d+(?:\.\d+)*\.?$/.test(assunto)) continue;
-      const chaveAssunto = chaveNome(assunto);
-      if (!existente.assuntos.has(chaveAssunto)) existente.assuntos.set(chaveAssunto, assunto);
+      for (const parte of dividirAssunto(texto)) {
+        const assunto = parte.replace(/^[-•]\s+/, '').trim();
+        if (!assunto || /^\d+(?:\.\d+)*\.?$/.test(assunto) ||
+            /^(?:página\s*)?\d+\s*(?:de|\/)\s*\d+$/i.test(assunto)) continue;
+        const chaveAssunto = chaveNome(assunto);
+        if (!existente.assuntos.has(chaveAssunto)) existente.assuntos.set(chaveAssunto, assunto);
+      }
     }
     materiasPorNome.set(chave, existente);
   }
@@ -315,6 +358,22 @@ async function solicitarGemini(modelo, apiKey, conteudo, signal, repetir503 = tr
   }
 }
 
+async function solicitarComFallback(modelo, apiKey, conteudo, signal, repetir503 = true) {
+  let resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, repetir503);
+  const alternativo = modeloAlternativo();
+  if ([429, 404, 503].includes(resultado.resposta.status) && alternativo && alternativo !== modelo) {
+    console.info('Gemini: tentando modelo alternativo.', {
+      modeloOriginal: modelo, modeloAlternativo: alternativo, statusGemini: resultado.resposta.status,
+    });
+    modelo = alternativo;
+    resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, false);
+  }
+  if (resultado.resposta.ok) console.info('Gemini: modelo que respondeu.', {
+    modelo, modeloRespondido: resultado.corpo?.modelVersion || modelo,
+  });
+  return { ...resultado, modelo };
+}
+
 function interpretarEdital(resposta, corpo, { entrada, modelo, origemExtracao, cargosAnteriores = [] }) {
   if (!resposta.ok) throw erroGemini(resposta.status, corpo, resposta.headers?.get?.('retry-after'));
   const candidato = corpo?.candidates?.[0];
@@ -377,7 +436,7 @@ async function extrairEdital(body) {
   const entrada = validarEntrada(body);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw falha(500, 'GEMINI_API_KEY não está configurada no servidor.');
-  const modelo = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  let modelo = modeloPrincipal();
   const { origemExtracao, textoEntrada, textoCompleto, pdf } = await prepararDocumento(entrada);
   if (pdf) {
     console.info('Preparação do PDF para extração:', {
@@ -439,6 +498,10 @@ async function extrairEdital(body) {
     'Preserve os nomes das disciplinas conforme o edital. Nunca substitua História de Pernambuco por História do Brasil e do Espírito Santo, nem descaracterize Direitos Humanos e Legislação Extravagante.',
     'Separe claramente cada matéria e divida o conteúdo programático em assuntos limpos.',
     'Organize o conteúdo como checklist de estudo, decompondo blocos longos em itens claros e normalizados.',
+    'Quebre texto corrido em tópicos objetivos e estudáveis: um tema ou conceito por assunto, sem parágrafos extensos em um único item.',
+    'Separe listas corridas de leis, decretos, códigos, resoluções e emendas em um assunto por norma; preserve número, ano e tema ou título resumido quando constarem no edital.',
+    'Exemplo de formato, somente se constar no documento: Lei nº 14.133/2021 - Nova Lei de Licitações.',
+    'Não invente assuntos nem títulos de normas ausentes do PDF; remova duplicatas, numerações soltas, cabeçalhos e rodapés.',
     'Garanta cobertura integral de todas as matérias, assuntos, leis, artigos, conceitos e subitens do cargo, sem omitir tópicos.',
     regrasFidelidade,
     'Normalize a redação e os conectivos sem reproduzir parágrafos contínuos idênticos de forma literal.',
@@ -456,7 +519,6 @@ async function extrairEdital(body) {
     systemInstruction: { parts: [{ text: instrucoes }] },
     contents: [{ role: 'user', parts }],
     generationConfig: {
-      temperature: 0.1,
       responseMimeType: 'application/json',
       responseSchema,
       maxOutputTokens: 32768,
@@ -467,19 +529,18 @@ async function extrairEdital(body) {
   let resposta;
   let corpo;
   // Todas as tentativas de extração compartilham o mesmo limite de tempo.
-  const signal = AbortSignal.timeout(55000);
+  const signal = AbortSignal.timeout(110000);
   try {
-    ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
     const mensagem = textoLimpo(corpo?.error?.message);
     if (resposta.status === 400 && /thinking/i.test(mensagem) &&
         /not supported|does not support|unsupported|unknown|unrecognized|not allowed|invalid|must be|should be|range|cannot|only supported/i.test(mensagem)) {
       delete conteudo.generationConfig.thinkingConfig;
-      ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+      ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
     }
     if (resposta.ok && !corpo?.promptFeedback?.blockReason &&
         corpo?.candidates?.[0]?.finishReason === 'RECITATION') {
       console.info('Nova tentativa de organização do edital:', { modelo, origemExtracao, finishReason: 'RECITATION' });
-      conteudo.generationConfig.temperature = 0.35;
       conteudo.systemInstruction.parts.push({
         text: 'Organize um plano de estudos estruturado a partir deste documento público fornecido pelo usuário. ' +
           'Normalize a redação dos tópicos em itens de checklist, quebrando frases longas e ajustando conectivos e pontuação. ' +
@@ -487,7 +548,7 @@ async function extrairEdital(body) {
           'Produza tópicos de estudo com redação normalizada, evitando copiar parágrafos contínuos literalmente.\n' +
           regrasFidelidade,
       });
-      ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+      ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
     }
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
@@ -519,7 +580,7 @@ async function extrairEdital(body) {
       modelo, origemExtracao: contexto.origemExtracao, documentoCompleto: true,
     });
     try {
-      ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+      ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
     } catch (error) {
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
         throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
@@ -635,7 +696,7 @@ async function extrairCargos(body) {
   const entrada = validarEntradaCargos(body);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw falha(500, 'GEMINI_API_KEY não está configurada no servidor.');
-  const modelo = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  let modelo = modeloPrincipal();
   const { textoCompleto: textoEntrada, origemExtracao, pdf } = await prepararDocumento(entrada);
   if (pdf) {
     console.info('Preparação do PDF para detecção de cargos:', {
@@ -679,14 +740,14 @@ async function extrairCargos(body) {
     ].join('\n') }] },
     contents: [{ role: 'user', parts }],
     generationConfig: {
-      temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 8192,
+      responseMimeType: 'application/json', maxOutputTokens: 8192,
     },
   };
   let resposta;
   let corpo;
   try {
-    const signal = AbortSignal.timeout(55000);
-    ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, signal));
+    const signal = AbortSignal.timeout(110000);
+    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
@@ -803,7 +864,7 @@ async function extrairEditaisLote(body) {
   const entrada = validarEntradaCargos(body);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw falha(500, 'GEMINI_API_KEY não está configurada no servidor.');
-  const modelo = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  let modelo = modeloPrincipal();
   const { textoCompleto, textoEntrada, origemExtracao, pdf } = await prepararDocumento(entrada);
   // O texto integral evita perder anexos finais. Acima do limite, o recorte do
   // extrator mantém todos os anexos desde o primeiro conteúdo programático.
@@ -831,6 +892,9 @@ async function extrairEditaisLote(body) {
     'Se Inglês ou Espanhol forem opção e ambos tiverem programa no Anexo II, inclua Língua Estrangeira - Inglês e Língua Estrangeira - Espanhol.',
     'Disciplina obrigatória do quadro sem programa repetido no cargo: reutilize o programa da mesma disciplina no edital quando aplicável; senão inclua-a com assuntos vazios para auditoria.',
     'Extraia todas as matérias e seus assuntos completos. Preserve leis, números, parênteses, subitens e referências técnicas.',
+    'Divida blocos longos em tópicos estudáveis, um tema por item, sem transformar um parágrafo inteiro em assunto.',
+    'Separe cada lei, decreto, código, resolução ou emenda de listas corridas em item próprio e mantenha o título resumido que constar no edital.',
+    'Não invente normas nem tópicos ausentes; elimine duplicatas, numerações soltas e ruídos de cabeçalho ou rodapé.',
     'Se um cargo não existir ou não tiver conteúdo programático, retorne materias vazio para que o servidor informe o problema.',
     'Use dataProva no formato DD/MM/AAAA ou string vazia se ausente. Nunca use data de inscrição.',
     'Use nível Fundamental, Médio, Técnico ou Superior quando conhecido.',
@@ -839,7 +903,7 @@ async function extrairEditaisLote(body) {
   const conteudo = {
     systemInstruction: { parts: [{ text: instrucoes }] },
     contents: [{ role: 'user', parts }],
-    generationConfig: { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 32768 },
+    generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 32768 },
   };
   console.info('Extração em lote preparada:', {
     modelo, origemExtracao, totalCargos: cargos.length, totalPaginas: pdf?.totalPaginas,
@@ -848,7 +912,7 @@ async function extrairEditaisLote(body) {
   let resposta;
   let corpo;
   try {
-    ({ resposta, corpo } = await solicitarGemini(modelo, apiKey, conteudo, AbortSignal.timeout(55000), false));
+    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, AbortSignal.timeout(110000), false));
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
