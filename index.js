@@ -1,5 +1,4 @@
 const express = require('express');
-const swaggerUi = require('swagger-ui-express');
 const openapi = require('./docs/openapi');
 const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
@@ -18,11 +17,33 @@ app.use((req, res, next) => {
 });
 
 app.get('/api-docs.json', (req, res) => res.json(openapi));
-app.get('/api-docs', (req, res) => {
-  const html = swaggerUi.generateHTML(openapi).replace('<head>', '<head><base href="/api-docs/">');
-  res.type('html').send(html);
-});
-app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openapi));
+const swaggerUiCdn = 'https://unpkg.com/swagger-ui-dist@5.11.0';
+const swaggerHtml = `<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>API Bizzu Concursos - Swagger UI</title>
+  <link rel="stylesheet" href="${swaggerUiCdn}/swagger-ui.css">
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="${swaggerUiCdn}/swagger-ui-bundle.js" defer></script>
+  <script src="${swaggerUiCdn}/swagger-ui-standalone-preset.js" defer></script>
+  <script>
+    window.addEventListener('load', function () {
+      SwaggerUIBundle({
+        url: '/api-docs.json',
+        dom_id: '#swagger-ui',
+        deepLinking: true,
+        presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+        layout: 'StandaloneLayout'
+      });
+    });
+  </script>
+</body>
+</html>`;
+app.get(['/api-docs', '/api-docs/'], (req, res) => res.type('html').send(swaggerHtml));
 
 
 app.get('/', (req, res) => {
