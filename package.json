@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/extrairCargos.test.js test/pdfExtractor.test.js test/geminiService.test.js test/notificationService.test.js test/dashboardService.test.js test/editais.test.js test/openapi.test.js"
+    "test": "node --test test/extrairCargos.test.js test/pdfExtractor.test.js test/geminiService.test.js test/notificationService.test.js test/dashboardService.test.js test/editais.test.js test/openapi.test.js test/usuarioIa.test.js"
   },
   "keywords": [],
   "author": "",

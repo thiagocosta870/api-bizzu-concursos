@@ -44,7 +44,11 @@ test('OpenAPI e Swagger UI respondem sem autenticação, com CDN e CORS', async 
   assert.deepEqual(spec.paths['/admin/extrair-edital'].post.security, [{ firebaseBearer: [] }]);
   const operations = Object.values(spec.paths).flatMap(path =>
     Object.entries(path).filter(([method]) => ['get', 'post', 'put', 'patch', 'delete'].includes(method)));
-  assert.equal(operations.length, 13);
+  assert.equal(operations.length, 15);
+  for (const path of ['/usuarios/editais/ia/cargos', '/usuarios/editais/ia/extrair-cargo']) {
+    assert.deepEqual(spec.paths[path].post.security, [{ firebaseBearer: [] }]);
+    assert.equal(spec.paths[path].post.responses[403], undefined);
+  }
   const references = [];
   const walk = value => {
     if (!value || typeof value !== 'object') return;

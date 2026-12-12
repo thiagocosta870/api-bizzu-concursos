@@ -49,7 +49,7 @@ module.exports = {
     securitySchemes: {
       firebaseBearer: {
         type: 'http', scheme: 'bearer', bearerFormat: 'JWT',
-        description: 'ID token do Firebase Authentication; o e-mail também deve constar em ADMIN_EMAILS.',
+        description: 'ID token do Firebase Authentication. Apenas rotas administrativas exigem e-mail em ADMIN_EMAILS.',
       },
     },
     schemas: {
@@ -267,6 +267,29 @@ module.exports = {
     '/editais/{id}': { get: { tags: ['Público'], summary: 'Busca edital por ID do documento ou campo id legado',
       parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
       responses: { 200: json('Resumo e matérias do edital.', ref('EditalDetalhe')), 404: erro('Edital não encontrado.'), 500: erro('Falha ao carregar os editais.') },
+    } },
+    '/usuarios/editais/ia/cargos': { post: {
+      tags: ['Usuário/IA'], summary: 'Etapa 1: identifica órgão, data da prova e cargos', security: segurancaAdmin,
+      description: 'Qualquer usuário autenticado. Não grava no catálogo. As duas etapas compartilham USER_AI_DAILY_LIMIT chamadas por UID/dia UTC (padrão 5), inclusive tentativas com falha. Admins têm bypass.',
+      requestBody: { required: true, content: { 'application/json': { schema: ref('EntradaCargos'),
+        examples: { texto: { value: { texto: 'Edital do órgão: conteúdo integral...', fileName: 'edital.pdf' } },
+          pdf: { value: { pdfBase64: 'JVBERi0xLjQK...', fileName: 'edital.pdf' } } } } } },
+      responses: { ...Object.fromEntries(Object.entries(errosExtracao).filter(([code]) => code !== '403')),
+        429: erro('Cota diária por UID (codigo USER_AI_DAILY_LIMIT, limite e retryAfterSegundos) ou cota Gemini excedida; Retry-After informa espera.'),
+        200: json('Cargos e metadados. dataProva é YYYY-MM-DD ou vazio quando ausente/ambígua.', {
+          allOf: [ref('CargosExtraidos'), { type: 'object', required: ['dataProva'], properties: { dataProva: { type: 'string' } } }],
+          example: { orgao: 'Prefeitura', dataProva: '2027-03-21', cargos: [{ nome: 'Analista', nivel: 'Superior' }],
+            meta: { modelo: 'gemini-3.8-flash', totalCargos: 1, origemExtracao: 'texto', cargosIgnoradosSemConteudo: [] } },
+        }) },
+    } },
+    '/usuarios/editais/ia/extrair-cargo': { post: {
+      tags: ['Usuário/IA'], summary: 'Etapa 2: extrai exatamente um cargo sem persistir o edital', security: segurancaAdmin,
+      description: 'Mesma cota compartilhada da etapa 1. Envie novamente o documento e uma única string cargoAlvo. Não grava em editais nem nas coleções do usuário.',
+      requestBody: { required: true, content: { 'application/json': { schema: ref('EntradaEdital'),
+        example: { texto: 'Conteúdo integral do edital...', cargoAlvo: 'Analista', fileName: 'edital.pdf' } } } },
+      responses: { ...Object.fromEntries(Object.entries(errosExtracao).filter(([code]) => code !== '403')),
+        429: erro('Cota diária por UID ou cota Gemini excedida; Retry-After informa espera.'),
+        200: json('Estrutura normalizada de um cargo.', ref('EditalExtraido')) },
     } },
     '/admin/extrair-edital': { post: { tags: ['Admin/Editais'], summary: 'Extrai dados de um cargo do edital', security: segurancaAdmin,
       requestBody: bodyJson(ref('EntradaEdital')),

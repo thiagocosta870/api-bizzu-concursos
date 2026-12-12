@@ -2,6 +2,7 @@ const express = require('express');
 const openapi = require('./docs/openapi');
 const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
+const { verificarUsuario, verificarAcessoIa } = require('./usuarioIa');
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
 const { obterMetricas } = require('./dashboardService');
@@ -67,6 +68,14 @@ app.get('/editais/:id', async (req, res) => {
   }
 });
 
+app.post('/usuarios/editais/ia/cargos', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
+  res.json(await extrairCargos(req.body, { incluirDataProva: true }));
+});
+
+app.post('/usuarios/editais/ia/extrair-cargo', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
+  res.json(await extrairEdital(req.body));
+});
+
 app.post('/admin/extrair-edital', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await extrairEdital(req.body));
 });
@@ -112,6 +121,19 @@ function ocultarCredenciais(valor) {
 }
 
 app.use((error, req, res, next) => {
+  if (req.route?.path.startsWith('/usuarios/editais/ia/')) {
+    if (res.headersSent) return next(error);
+    console.error('Falha na extração do usuário:', { name: error?.name, code: error?.code });
+    if (error.type === 'entity.too.large') return res.status(413).json({ erro: 'O JSON excede o limite de 4.5 MB.' });
+    if (error.type === 'entity.parse.failed') return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
+    if (error.retryAfterSegundos != null) res.set('Retry-After', String(Math.ceil(error.retryAfterSegundos)));
+    return res.status(error.status || 500).json({
+      erro: error.mensagemPublica || 'Falha ao processar a extração. Tente novamente.',
+      ...(error.code ? { codigo: error.code } : {}),
+      ...(error.cargosDisponiveis ? { cargosDisponiveis: error.cargosDisponiveis } : {}),
+      ...(error.retryAfterSegundos != null ? { retryAfterSegundos: error.retryAfterSegundos } : {}),
+    });
+  }
   if (req.route?.path === '/admin/dashboard/metricas') {
     console.error('Falha nas métricas do dashboard:', { name: error?.name, code: error?.code });
     if (res.headersSent) return next(error);
