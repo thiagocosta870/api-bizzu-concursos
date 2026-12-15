@@ -2,7 +2,7 @@ const express = require('express');
 const openapi = require('./docs/openapi');
 const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
-const { verificarUsuario, verificarAcessoIa, estornarCotaIa } = require('./usuarioIa');
+const { verificarUsuario, verificarAcessoIa, criarVerificadorAcessoIa, estornarCotaIa } = require('./usuarioIa');
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
 const { obterMetricas } = require('./dashboardService');
@@ -93,7 +93,7 @@ function opcoesModeloUsuario(etapa) {
   };
 }
 
-app.post('/usuarios/editais/ia/cargos', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
+app.post('/usuarios/editais/ia/cargos', verificarUsuario, express.json({ limit: '4.5mb' }), criarVerificadorAcessoIa('cargos'), async (req, res) => {
   try {
     res.json(await extrairCargos(req.body, { incluirDataProva: true, ...opcoesModeloUsuario('usuario-cargos') }));
   } catch (error) {

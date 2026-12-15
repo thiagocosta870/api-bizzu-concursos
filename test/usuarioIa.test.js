@@ -39,9 +39,13 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
     return { ok: true, status: 200, json: async () => ({ candidates: [{ finishReason: 'STOP',
       content: { parts: [{ text: JSON.stringify(resultado) }] } }] }) };
   };
+  const originalWarn = console.warn;
+  const avisos = [];
+  console.warn = (...args) => avisos.push(args);
   process.env.GEMINI_API_KEY = 'teste';
   process.env.ADMIN_EMAILS = 'admin@example.com';
   process.env.USER_AI_DAILY_LIMIT = '2';
+  delete process.env.USER_AI_CARGOS_DAILY_LIMIT;
   const app = require('../index');
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -50,7 +54,8 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
     firebase.obterAuth = originalAuth;
     firebase.obterFirestore = originalDb;
     global.fetch = originalFetch;
-    for (const key of ['GEMINI_API_KEY', 'ADMIN_EMAILS', 'USER_AI_DAILY_LIMIT']) {
+    console.warn = originalWarn;
+    for (const key of ['GEMINI_API_KEY', 'ADMIN_EMAILS', 'USER_AI_DAILY_LIMIT', 'USER_AI_CARGOS_DAILY_LIMIT']) {
       if (ambiente[key] === undefined) delete process.env[key]; else process.env[key] = ambiente[key];
     }
   });
@@ -64,10 +69,12 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
   assert.equal((await enviar(cargos)).status, 401);
   assert.equal((await enviar(extrair, 'invalido')).status, 401);
   assert.equal(chamadas, 0);
+  // /cargos usa cota separada (padrão 20/dia) e NÃO consome USER_AI_DAILY_LIMIT.
   resultado = { orgao: 'Prefeitura', dataProva: '2027-03-21', cargos: [{ nome: 'Analista', nivel: 'Superior' }] };
   const primeira = await enviar(cargos, 'aluno');
   assert.equal(primeira.status, 200);
   assert.equal((await primeira.json()).dataProva, '2027-03-21');
+  // Com USER_AI_DAILY_LIMIT=2, o aluno ainda consegue 2 extrações completas em /extrair-cargo.
   resultado = { cargoEncontrado: true, cargosDisponiveis: ['Analista'], orgao: 'Prefeitura', cargo: 'Analista',
     nivel: 'Superior', dataProva: '2027-03-21', materias: [{ nome: 'Português', assuntos: ['Sintaxe'] }] };
   const segunda = await enviar(extrair, 'aluno', { texto: 'Edital público', cargoAlvo: 'Analista' });
@@ -75,13 +82,31 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
   const dados = await segunda.json();
   assert.equal(dados.cargo, 'Analista');
   assert.deepEqual(dados.materias, resultado.materias);
+  assert.equal((await enviar(extrair, 'aluno', { texto: 'Edital público', cargoAlvo: 'Analista' })).status, 200);
   const bloqueada = await enviar(extrair, 'aluno', { texto: 'Edital público', cargoAlvo: 'Analista' });
   assert.equal(bloqueada.status, 429);
   assert.equal((await bloqueada.json()).codigo, 'USER_AI_DAILY_LIMIT');
   assert.ok(Number(bloqueada.headers.get('Retry-After')) > 0);
-  assert.equal(chamadas, 2);
+  assert.ok(avisos.some(([, detalhe]) =>
+    detalhe?.uid === 'aluno' && detalhe?.etapa === 'extrair-cargo' &&
+    detalhe?.limite === 2 && detalhe?.usado === 2 && detalhe?.adminBypass === false));
+  assert.equal(chamadas, 3);
+  // Mesmo com /extrair-cargo bloqueado, /cargos segue disponível na sua cota separada (20/dia).
+  resultado = { orgao: 'Prefeitura', dataProva: '2027-03-21', cargos: [{ nome: 'Analista', nivel: 'Superior' }] };
+  assert.equal((await enviar(cargos, 'aluno')).status, 200);
+  // Testando teto separado de /cargos (padrão 20/dia): ao atingir 20 chamadas, a 21ª retorna 429.
+  for (let i = 0; i < 18; i++) assert.equal((await enviar(cargos, 'aluno')).status, 200);
+  const cargosBloqueado = await enviar(cargos, 'aluno');
+  assert.equal(cargosBloqueado.status, 429);
+  assert.equal((await cargosBloqueado.json()).limite, 20);
+  assert.ok(avisos.some(([, detalhe]) =>
+    detalhe?.uid === 'aluno' && detalhe?.etapa === 'cargos' &&
+    detalhe?.limite === 20 && detalhe?.usado === 20 && detalhe?.adminBypass === false));
+  resultado = { cargoEncontrado: true, cargosDisponiveis: ['Analista'], orgao: 'Prefeitura', cargo: 'Analista',
+    nivel: 'Superior', dataProva: '2027-03-21', materias: [{ nome: 'Português', assuntos: ['Sintaxe'] }] };
   assert.equal((await enviar(extrair, 'outro', { texto: 'Edital público', cargoAlvo: 'Analista' })).status, 200);
   process.env.USER_AI_DAILY_LIMIT = '0';
+  process.env.USER_AI_CARGOS_DAILY_LIMIT = '0';
   assert.equal((await enviar(extrair, 'admin', { texto: 'Edital público', cargoAlvo: 'Analista' })).status, 200);
   assert.equal((await enviar('/admin/extrair-edital', 'aluno')).status, 403);
   process.env.USER_AI_DAILY_LIMIT = '1';
@@ -228,7 +253,7 @@ test('IA do usuário: padrão 3.5-flash-lite -> 3.8-flash, 429 do Gemini vira 50
   console.error = () => {};
   firebase.obterAuth = () => ({
     verifyIdToken: async token => {
-      if (token === 'admin-maiusculo') return { uid: 'adm-1', email: '  ADMIN@Example.COM ' };
+      if (token === 'admin-maiusculo') return { uid: 'adm-1', email: '  ADMIN@Example.COM ', email_verified: false };
       return { uid: token, email: token + '@example.com' };
     },
   });
@@ -266,7 +291,7 @@ test('IA do usuário: padrão 3.5-flash-lite -> 3.8-flash, 429 do Gemini vira 50
     global.fetch = originalFetch;
     console.warn = originalWarn;
     console.error = originalError;
-    for (const key of ['GEMINI_API_KEY', 'USER_AI_GEMINI_MODEL', 'USER_AI_GEMINI_FALLBACK_MODEL', 'ADMIN_EMAILS', 'USER_AI_DAILY_LIMIT']) {
+    for (const key of ['GEMINI_API_KEY', 'USER_AI_GEMINI_MODEL', 'USER_AI_GEMINI_FALLBACK_MODEL', 'ADMIN_EMAILS', 'USER_AI_DAILY_LIMIT', 'USER_AI_CARGOS_DAILY_LIMIT']) {
       if (ambiente[key] === undefined) delete process.env[key]; else process.env[key] = ambiente[key];
     }
   });
@@ -310,13 +335,23 @@ test('IA do usuário: padrão 3.5-flash-lite -> 3.8-flash, 429 do Gemini vira 50
   const bOk = await ok.json();
   assert.equal(bOk.meta.modelo, 'gemini-3.8-flash');
   assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
-  assert.equal(Array.from(contadores.values())[0], 1);
+  const chaveExtracao = Array.from(contadores.keys()).find(k => !k.endsWith('_cargos'));
+  assert.equal(contadores.get(chaveExtracao), 1);
 
-  // 3) Bypass de admin case-insensitive com espaços em ADMIN_EMAILS mesmo com USER_AI_DAILY_LIMIT=0.
+  // 3) Bypass de admin case-insensitive e independente de email_verified, em /cargos e /extrair-cargo mesmo com limites 0.
   process.env.USER_AI_DAILY_LIMIT = '0';
+  process.env.USER_AI_CARGOS_DAILY_LIMIT = '0';
   chamadas = [];
-  respostas = [resp({ orgao: 'Prefeitura', dataProva: '', cargos: [{ nome: 'Analista', nivel: 'Superior' }] })];
-  const okAdmin = await enviar('/usuarios/editais/ia/cargos', 'admin-maiusculo', { texto: 'Edital público' });
-  assert.equal(okAdmin.status, 200);
-  assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.5-flash-lite']);
+  respostas = [
+    resp({ orgao: 'Prefeitura', dataProva: '', cargos: [{ nome: 'Analista', nivel: 'Superior' }] }),
+    resp({
+      cargoEncontrado: true, cargosDisponiveis: ['Analista'], orgao: 'Prefeitura', cargo: 'Analista',
+      nivel: 'Superior', dataProva: '', materias: [{ nome: 'Português', assuntos: ['Sintaxe'] }],
+    }),
+  ];
+  const okAdminCargos = await enviar('/usuarios/editais/ia/cargos', 'admin-maiusculo', { texto: 'Edital público' });
+  assert.equal(okAdminCargos.status, 200);
+  const okAdminExtrair = await enviar('/usuarios/editais/ia/extrair-cargo', 'admin-maiusculo', { texto: 'Edital público', cargoAlvo: 'Analista' });
+  assert.equal(okAdminExtrair.status, 200);
+  assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
 });
