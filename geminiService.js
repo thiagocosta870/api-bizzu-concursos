@@ -50,7 +50,7 @@ function chaveNome(valor) {
 function normalizarCargo(valor) {
   const nome = textoLimpo(valor)
     .replace(/^[|•]\s*/, '')
-    .replace(/^(?:(?:c[oó]d(?:igo|\.)?|cargo)\s*[:.]?\s*)?\d+(?:\.\d+)*\s*(?:[-–—.:)/]\s*|\s+)/i, '')
+    .replace(/^(?:(?:c[oó]d(?:igo|\.)?|cargo)\s*[:.]?\s*)?\d+(?:\.\d+)*(?:\s*[-–—.:)/]\s*|\s+(?!(?:tenente|tenete|sargento|cabo|soldado)\b))/i, '')
     .replace(/\s+(?:área|especialidade)\s*:\s*/gi, '/')
     .replace(/\s+[-–—]\s*|\s*[-–—]\s+/g, '/')
     .replace(/\s*\/\s*/g, '/')
@@ -76,14 +76,21 @@ function normalizarCargos(cargos) {
 }
 
 
+const SIGLAS_UF = 'ac|al|am|ap|ba|ce|df|es|go|ma|mg|ms|mt|pa|pb|pe|pi|pr|rj|rn|ro|rr|rs|sc|se|sp|to';
+const RE_PM = new RegExp(`\\bpm(?:${SIGLAS_UF})?\\b`, 'g');
+const RE_CBM = new RegExp(`\\bcbm(?:${SIGLAS_UF})?\\b`, 'g');
+const RE_QUADRO = /^q[a-z]{2,4}$/;
+
 function termosCargo(valor) {
   const chave = chaveNome(normalizarCargo(valor))
-    .replace(/\bpm\b/g, 'policia militar')
-    .replace(/\bcbm\b/g, 'bombeiro militar');
+    .replace(/(\d+)\s*[º°ª]/g, '$1')
+    .replace(/\btenete\b/g, 'tenente')
+    .replace(RE_PM, 'policia militar')
+    .replace(RE_CBM, 'bombeiro militar');
   // Pontuação não diferencia cargos. Quadro, corporação, patente e especialidade sim.
   const conectivos = new Set(['a', 'o', 'as', 'os', 'de', 'da', 'do', 'das', 'dos',
-    'e', 'em', 'para', 'com', 'corpo', 'cargo', 'area', 'especialidade']);
-  const termos = chave.split(/[^\p{L}\p{N}ºª]+/u)
+    'e', 'em', 'para', 'com', 'corpo', 'cargo', 'area', 'especialidade', 'quadro']);
+  const termos = chave.split(/[^\p{L}\p{N}]+/u)
     .map(termo => termo.length > 3
       ? termo.replace(/res$/, 'r').replace(/oes$/, 'ao').replace(/s$/, '') : termo)
     .filter(termo => termo && !conectivos.has(termo));
@@ -97,15 +104,36 @@ function termosCargo(valor) {
 function encontrarCargos(cargos, solicitado) {
   const termos = termosCargo(solicitado);
   if (!termos.size) return [];
-  const encontrados = new Map();
-  for (const cargo of cargos) {
-    const disponiveis = termosCargo(cargo);
-    if (!Array.from(termos).every(termo => disponiveis.has(termo))) continue;
-    // Grafias equivalentes não tornam um mesmo cargo artificialmente ambíguo.
-    const identidade = Array.from(disponiveis).sort().join(' ');
-    if (!encontrados.has(identidade)) encontrados.set(identidade, cargo);
-  }
-  return Array.from(encontrados.values());
+  const listaTermos = Array.from(termos);
+  const quadrosSolicitados = listaTermos.filter(termo => RE_QUADRO.test(termo));
+  const coletar = predicado => {
+    const encontrados = new Map();
+    for (const cargo of cargos) {
+      const disponiveis = termosCargo(cargo);
+      if (!predicado(disponiveis)) continue;
+      // Grafias equivalentes não tornam um mesmo cargo artificialmente ambíguo.
+      const identidade = Array.from(disponiveis).sort().join(' ');
+      if (!encontrados.has(identidade)) encontrados.set(identidade, cargo);
+    }
+    return Array.from(encontrados.values());
+  };
+
+  // 1) Correspondência estrita: todos os termos solicitados presentes no cargo do edital.
+  const exatos = coletar(disponiveis => listaTermos.every(termo => disponiveis.has(termo)));
+  if (exatos.length) return exatos;
+
+  // 2) Tolerância a qualificadores extras entre parênteses/corporação no cargoAlvo
+  // (ex.: "2º Tenente (Oficial da Polícia Militar QOM) Clínica Geral" vs "2º Tenente/QOM/Clínica Geral"
+  // ou "2º Tenente Médico QOM/Clínica Geral"), preservando sempre quadro, patente e especialidade.
+  const termosSemCorp = listaTermos.filter(termo => termo !== 'policia' && termo !== 'militar');
+  return coletar(disponiveis => {
+    if (disponiveis.size < 2) return false;
+    if (!quadrosSolicitados.every(quadro => disponiveis.has(quadro))) return false;
+    if (Array.from(disponiveis).every(termo => termos.has(termo))) return true;
+    const semCorporacao = !disponiveis.has('policia') && !disponiveis.has('bombeiro');
+    return semCorporacao && termosSemCorp.length >= 2 &&
+      termosSemCorp.every(termo => disponiveis.has(termo));
+  });
 }
 
 function limparPdfBase64(valor) {
@@ -410,19 +438,33 @@ function interpretarEdital(resposta, corpo, { entrada, modelo, origemExtracao, c
   try {
     dados = JSON.parse(texto.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i, '$1'));
   } catch {
-    throw falha(502, 'O Gemini retornou JSON inválido. Tente novamente.', 'GEMINI_JSON_INVALIDO', diagnostico);
+    try {
+      const jsonLimpo = prepararJsonLote(texto);
+      if (!jsonLimpo) throw new SyntaxError('JSON vazio');
+      dados = JSON.parse(jsonLimpo);
+    } catch {
+      throw falha(502, 'O Gemini retornou JSON inválido. Tente novamente.', 'GEMINI_JSON_INVALIDO', diagnostico);
+    }
   }
   if (typeof dados?.cargoEncontrado !== 'boolean' || !Array.isArray(dados?.cargosDisponiveis) ||
       !dados.cargosDisponiveis.every(cargo => typeof cargo === 'string')) {
     throw falha(502, 'O Gemini não confirmou a identificação do cargo. Tente novamente.', 'GEMINI_CARGO_INVALIDO');
   }
-  const cargosDisponiveis = normalizarCargos([...cargosAnteriores, ...dados.cargosDisponiveis]);
-  const correspondencias = encontrarCargos(cargosDisponiveis, entrada.cargoAlvo);
+  let cargosDisponiveis = normalizarCargos([...cargosAnteriores, ...dados.cargosDisponiveis]);
+  let correspondencias = encontrarCargos(cargosDisponiveis, entrada.cargoAlvo);
+  const cargoNormalizado = normalizarCargo(dados.cargo);
+  if (correspondencias.length === 0 && dados.cargoEncontrado && cargoNormalizado &&
+      encontrarCargos([cargoNormalizado], entrada.cargoAlvo).length === 1) {
+    cargosDisponiveis = normalizarCargos([...cargosDisponiveis, cargoNormalizado]);
+    correspondencias = encontrarCargos(cargosDisponiveis, entrada.cargoAlvo);
+  }
   const cargoRetornado = encontrarCargos(cargosDisponiveis, textoLimpo(dados.cargo));
   if (correspondencias.length !== 1 ||
       (textoLimpo(dados.cargo) && (cargoRetornado.length !== 1 || cargoRetornado[0] !== correspondencias[0]))) {
-    throw Object.assign(falha(422, 'O cargo informado não foi encontrado de forma exata neste edital.',
-      'CARGO_NAO_ENCONTRADO'), { cargosDisponiveis });
+    const mensagemCargo = correspondencias.length > 1
+      ? 'O cargo informado é ambíguo e corresponde a mais de um cargo neste edital. Selecione a especialidade completa.'
+      : 'O cargo informado não foi encontrado de forma exata neste edital.';
+    throw Object.assign(falha(422, mensagemCargo, 'CARGO_NAO_ENCONTRADO'), { cargosDisponiveis });
   }
   dados.cargo = correspondencias[0];
   return {
@@ -530,37 +572,80 @@ async function extrairEdital(body) {
   let corpo;
   // Todas as tentativas de extração compartilham o mesmo limite de tempo.
   const signal = AbortSignal.timeout(110000);
-  try {
-    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
-    const mensagem = textoLimpo(corpo?.error?.message);
-    if (resposta.status === 400 && /thinking/i.test(mensagem) &&
-        /not supported|does not support|unsupported|unknown|unrecognized|not allowed|invalid|must be|should be|range|cannot|only supported/i.test(mensagem)) {
-      delete conteudo.generationConfig.thinkingConfig;
-      ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
-    }
-    if (resposta.ok && !corpo?.promptFeedback?.blockReason &&
-        corpo?.candidates?.[0]?.finishReason === 'RECITATION') {
-      console.info('Nova tentativa de organização do edital:', { modelo, origemExtracao, finishReason: 'RECITATION' });
-      conteudo.systemInstruction.parts.push({
-        text: 'Organize um plano de estudos estruturado a partir deste documento público fornecido pelo usuário. ' +
-          'Normalize a redação dos tópicos em itens de checklist, quebrando frases longas e ajustando conectivos e pontuação. ' +
-          'Preserve integralmente todos os assuntos, nomes de leis, artigos, conceitos e subitens do cargo, com os prefixos dos tópicos pais. ' +
-          'Produza tópicos de estudo com redação normalizada, evitando copiar parágrafos contínuos literalmente.\n' +
-          regrasFidelidade,
+  const chamarModelo = async (modeloAlvo, { permitirFallbackHttp = true } = {}) => {
+    const executar = async (m, repetir503) => (permitirFallbackHttp
+      ? solicitarComFallback(m, apiKey, conteudo, signal, repetir503)
+      : solicitarGemini(m, apiKey, conteudo, signal, repetir503).then(r => ({ ...r, modelo: m })));
+    try {
+      let res = await executar(modeloAlvo, true);
+      const mensagem = textoLimpo(res.corpo?.error?.message);
+      if (res.resposta.status === 400 && /thinking/i.test(mensagem) &&
+          /not supported|does not support|unsupported|unknown|unrecognized|not allowed|invalid|must be|should be|range|cannot|only supported/i.test(mensagem)) {
+        delete conteudo.generationConfig.thinkingConfig;
+        res = await executar(res.modelo, true);
+      }
+      if (res.resposta.ok && !res.corpo?.promptFeedback?.blockReason &&
+          res.corpo?.candidates?.[0]?.finishReason === 'RECITATION') {
+        console.info('Nova tentativa de organização do edital:', { modelo: res.modelo, origemExtracao, finishReason: 'RECITATION' });
+        conteudo.systemInstruction.parts.push({
+          text: 'Organize um plano de estudos estruturado a partir deste documento público fornecido pelo usuário. ' +
+            'Normalize a redação dos tópicos em itens de checklist, quebrando frases longas e ajustando conectivos e pontuação. ' +
+            'Preserve integralmente todos os assuntos, nomes de leis, artigos, conceitos e subitens do cargo, com os prefixos dos tópicos pais. ' +
+            'Produza tópicos de estudo com redação normalizada, evitando copiar parágrafos contínuos literalmente.\n' +
+            regrasFidelidade,
+        });
+        res = await executar(res.modelo, true);
+      }
+      return res;
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
+      }
+      throw falha(502, 'Falha ao comunicar com o Gemini. Tente novamente.', 'GEMINI_COMUNICACAO', {
+        name: error?.name, mensagem: textoLimpo(error?.message), code: error?.cause?.code,
       });
-      ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
     }
-  } catch (error) {
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-      throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
-    }
-    throw falha(502, 'Falha ao comunicar com o Gemini. Tente novamente.', 'GEMINI_COMUNICACAO', {
-      name: error?.name, mensagem: textoLimpo(error?.message), code: error?.cause?.code,
-    });
-  }
+  };
+
+  ({ resposta, corpo, modelo } = await chamarModelo(modelo));
 
   const contexto = { entrada, modelo, origemExtracao };
-  let extracao = interpretarEdital(resposta, corpo, contexto);
+  const alternativo = modeloAlternativo();
+  const erroRecuperavelModelo = error => ['GEMINI_JSON_INVALIDO', 'MAX_TOKENS', 'GEMINI_CARGO_INVALIDO'].includes(error?.code);
+  const interpretarComFallbackModelo = async () => {
+    try {
+      return interpretarEdital(resposta, corpo, contexto);
+    } catch (error) {
+      if (erroRecuperavelModelo(error) && alternativo && alternativo !== modelo) {
+        console.info('Gemini: tentando modelo alternativo após resposta inválida ou truncada.', {
+          modeloOriginal: modelo, modeloAlternativo: alternativo, codigo: error.code,
+        });
+        ({ resposta, corpo, modelo } = await chamarModelo(alternativo, { permitirFallbackHttp: false }));
+        contexto.modelo = modelo;
+        return interpretarEdital(resposta, corpo, contexto);
+      }
+      throw error;
+    }
+  };
+
+  let extracao;
+  try {
+    extracao = await interpretarComFallbackModelo();
+  } catch (error) {
+    // Se o modelo não identificou nenhum cargo no recorte inicial de um PDF grande,
+    // tenta com o documento completo antes de devolver 422.
+    const semCargosNoRecorte = error?.code === 'CARGO_NAO_ENCONTRADO' &&
+      Array.isArray(error.cargosDisponiveis) && error.cargosDisponiveis.length === 0 &&
+      textoCompleto.length > textoEntrada.length;
+    if (!semCargosNoRecorte) throw error;
+    const usarBinario = entrada.pdfBase64 && (origemExtracao === 'pdf-binario' || pdf?.textoPossivelmenteIncompleto);
+    contexto.origemExtracao = usarBinario ? 'pdf-binario' : origemExtracao;
+    conteudo.contents[0].parts = montarPartsDocumento(entrada, textoCompleto, contexto.origemExtracao, true);
+    ({ resposta, corpo, modelo } = await chamarModelo(modelo));
+    contexto.modelo = modelo;
+    extracao = await interpretarComFallbackModelo();
+  }
+
   const semConteudo = item => !item.cargoConfirmado || item.resultado.meta.totalMaterias === 0 ||
     item.resultado.meta.totalAssuntos === 0;
   if (semConteudo(extracao)) {
@@ -579,15 +664,18 @@ async function extrairEdital(body) {
     console.info('Nova tentativa para localizar conteúdo programático:', {
       modelo, origemExtracao: contexto.origemExtracao, documentoCompleto: true,
     });
-    try {
-      ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
-    } catch (error) {
-      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-        throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
-      }
-      throw falha(502, 'Falha ao comunicar com o Gemini. Tente novamente.', 'GEMINI_COMUNICACAO', { name: error?.name });
+    ({ resposta, corpo, modelo } = await chamarModelo(modelo));
+    contexto.modelo = modelo;
+    extracao = await interpretarComFallbackModelo();
+    if (semConteudo(extracao) && alternativo && alternativo !== modelo) {
+      contexto.cargosAnteriores = extracao.cargosDisponiveis;
+      console.info('Gemini: tentando modelo alternativo após conteúdo programático vazio.', {
+        modeloOriginal: modelo, modeloAlternativo: alternativo, origemExtracao: contexto.origemExtracao,
+      });
+      ({ resposta, corpo, modelo } = await chamarModelo(alternativo, { permitirFallbackHttp: false }));
+      contexto.modelo = modelo;
+      extracao = interpretarEdital(resposta, corpo, contexto);
     }
-    extracao = interpretarEdital(resposta, corpo, contexto);
     if (semConteudo(extracao)) {
       throw Object.assign(falha(422,
         'O conteúdo programático desse cargo não pôde ser localizado no PDF ou texto enviado. Envie os anexos de conteúdo programático completos e tente novamente.',

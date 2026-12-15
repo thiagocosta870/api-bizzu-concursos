@@ -1,11 +1,11 @@
-const { obterAuth, obterFirestore } = require('./firebaseAdmin');
+const firebase = require('./firebaseAdmin');
 
 async function verificarUsuario(req, res, next) {
   const bearer = req.get('Authorization')?.match(/^Bearer\s+(\S+)$/i);
   if (!bearer) return res.status(401).json({ erro: 'Envie um token Bearer do Firebase Authentication.' });
   let usuario;
   try {
-    usuario = await obterAuth().verifyIdToken(bearer[1], true);
+    usuario = await firebase.obterAuth().verifyIdToken(bearer[1], true);
   } catch {
     return res.status(401).json({ erro: 'Token inválido, expirado ou revogado.' });
   }
@@ -17,7 +17,8 @@ async function verificarUsuario(req, res, next) {
 }
 
 // Ponto único para validar assinatura Pro futuramente. Cota compartilhada entre
-// as duas etapas, por dia UTC; tentativas autorizadas contam mesmo se a IA falhar.
+// as duas etapas, por dia UTC; reserva atomicamente para evitar corrida e estorna
+// automaticamente em falhas internas ou da IA (422, 502, 503, 504, etc.).
 async function verificarAcessoIa(req, res, next) {
   if (req.user.isAdmin) return next();
   const configurado = Number(process.env.USER_AI_DAILY_LIMIT ?? 5);
@@ -26,7 +27,7 @@ async function verificarAcessoIa(req, res, next) {
   }
   const agora = new Date();
   const dia = agora.toISOString().slice(0, 10);
-  const db = obterFirestore();
+  const db = firebase.obterFirestore();
   // Coleção interna: não contém PDFs, prompts, e-mails ou resultados extraídos.
   const ref = db.collection('user_ai_usage').doc(req.user.uid).collection('dias').doc(dia);
   const permitido = await db.runTransaction(async transaction => {
@@ -43,7 +44,24 @@ async function verificarAcessoIa(req, res, next) {
     return res.status(429).json({ erro: 'Limite diário de extrações atingido. Tente novamente no próximo dia UTC.',
       codigo: 'USER_AI_DAILY_LIMIT', limite: configurado, retryAfterSegundos });
   }
+  req.cotaIaReservada = { db, ref };
   next();
 }
 
-module.exports = { verificarUsuario, verificarAcessoIa };
+async function estornarCotaIa(req) {
+  const reserva = req?.cotaIaReservada;
+  if (!reserva) return;
+  req.cotaIaReservada = null;
+  try {
+    await reserva.db.runTransaction(async transaction => {
+      const snapshot = await transaction.get(reserva.ref);
+      const total = snapshot.exists ? snapshot.data().total : 0;
+      if (!Number.isSafeInteger(total) || total <= 0) return;
+      transaction.set(reserva.ref, { total: total - 1 });
+    });
+  } catch (error) {
+    console.error('Falha ao estornar cota diária de IA:', { name: error?.name });
+  }
+}
+
+module.exports = { verificarUsuario, verificarAcessoIa, estornarCotaIa };

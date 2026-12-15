@@ -90,3 +90,118 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
   assert.deepEqual(concorrentes.map(r => r.status).sort(), [200, 429]);
   assert.equal((await enviar(extrair, 'array', { texto: 'Edital', cargoAlvo: ['Analista', 'Técnico'] })).status, 400);
 });
+
+test('IA do usuário: falhas 422/502/503/504 não descontam cota diária e 422 retorna mensagem clara', async t => {
+  const { criarPdf } = require('./helpers/pdf');
+  const firebase = require('../firebaseAdmin');
+  const originalAuth = firebase.obterAuth;
+  const originalDb = firebase.obterFirestore;
+  const originalFetch = global.fetch;
+  const ambiente = { ...process.env };
+  const contadores = new Map();
+  let respostas = [];
+  let chamadas = [];
+  firebase.obterAuth = () => ({ verifyIdToken: async token => ({ uid: token, email: token + '@example.com' }) });
+  firebase.obterFirestore = () => ({
+    collection: () => ({ doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) }),
+    runTransaction: async fn => fn({
+      get: async ref => ({ exists: contadores.has(ref), data: () => ({ total: contadores.get(ref) }) }),
+      set: (ref, dados) => contadores.set(ref, dados.total),
+    }),
+  });
+  global.fetch = async (url, opcoes) => {
+    chamadas.push({ modelo: url.match(/\/models\/([^:]+):/)?.[1], conteudo: JSON.parse(opcoes.body) });
+    const item = respostas.shift();
+    if (item instanceof Error) throw item;
+    return {
+      ok: item.status === 200,
+      status: item.status,
+      headers: new Headers(),
+      json: async () => item.corpo,
+    };
+  };
+  process.env.GEMINI_API_KEY = 'teste';
+  process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+  process.env.USER_AI_DAILY_LIMIT = '1';
+  const app = require('../index');
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    firebase.obterAuth = originalAuth;
+    firebase.obterFirestore = originalDb;
+    global.fetch = originalFetch;
+    for (const key of ['GEMINI_API_KEY', 'GEMINI_MODEL', 'GEMINI_FALLBACK_MODEL', 'USER_AI_DAILY_LIMIT']) {
+      if (ambiente[key] === undefined) delete process.env[key]; else process.env[key] = ambiente[key];
+    }
+  });
+  const enviar = (body, uid = 'aluno-cota') => originalFetch(
+    `http://127.0.0.1:${server.address().port}/usuarios/editais/ia/extrair-cargo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + uid },
+      body: JSON.stringify(body),
+    });
+  const resp = payload => ({
+    status: 200,
+    corpo: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(payload) }] } }] },
+  });
+
+  // 1) Falha 422 (cargo não encontrado) estorna cota e devolve erro/message amigáveis.
+  respostas = [resp({ cargoEncontrado: false, cargosDisponiveis: ['Delegado'], orgao: 'PM', cargo: '', nivel: '', dataProva: '', materias: [] })];
+  const r422 = await enviar({ texto: 'Edital PM', cargoAlvo: 'Médico' });
+  assert.equal(r422.status, 422);
+  const b422 = await r422.json();
+  assert.equal(b422.codigo, 'CARGO_NAO_ENCONTRADO');
+  assert.ok(b422.erro && b422.erro === b422.message);
+  assert.equal(Array.from(contadores.values())[0], 0);
+
+  // 2) Falha 502 (JSON inválido em ambos os modelos) estorna cota.
+  respostas = [
+    { status: 200, corpo: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{invalido' }] } }] } },
+    { status: 200, corpo: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{invalido' }] } }] } },
+  ];
+  assert.equal((await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' })).status, 502);
+  assert.equal(Array.from(contadores.values())[0], 0);
+
+  // 3) Falha 503 (ambos os modelos sobrecarregados) estorna cota.
+  respostas = [
+    { status: 503, corpo: { error: { message: 'Overloaded' } } },
+    { status: 503, corpo: { error: { message: 'Overloaded' } } },
+    { status: 503, corpo: { error: { message: 'Overloaded' } } },
+  ];
+  assert.equal((await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' })).status, 503);
+  assert.equal(Array.from(contadores.values())[0], 0);
+
+  // 4) Falha 504 (timeout) estorna cota.
+  const timeout = Object.assign(new Error('timeout'), { name: 'TimeoutError' });
+  respostas = [timeout];
+  assert.equal((await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' })).status, 504);
+  assert.equal(Array.from(contadores.values())[0], 0);
+
+  // 5) Após todas as falhas acima, o usuário ainda possui sua cota intacta e extrai via pdfBase64 com sucesso (200).
+  chamadas = [];
+  const pdfBase64 = criarPdf([
+    'EDITAL PMPE QOM\n2º Tenente (Oficial da Polícia Militar QOM) Clínica Geral\n' +
+    'CONTEÚDO PROGRAMÁTICO: Clínica Médica, Cardiologia, Pneumologia, Nefrologia, Endocrinologia. '.repeat(15),
+  ]).toString('base64');
+  respostas = [resp({
+    cargoEncontrado: true,
+    cargosDisponiveis: ['2° Tenente da PMPE/QOM/Clínica Geral', '2° Tenente da PMPE/QOM/Cirurgia Geral'],
+    orgao: 'PMPE',
+    cargo: '2° Tenente da PMPE/QOM/Clínica Geral',
+    nivel: 'Superior',
+    dataProva: '2027-02-21',
+    materias: [{ nome: 'Clínica Médica', assuntos: ['Cardiologia', 'Pneumologia'] }],
+  })];
+  const sucesso = await enviar({ pdfBase64, cargoAlvo: '2º Tenente (Oficial da Polícia Militar QOM) Clínica Geral' });
+  assert.equal(sucesso.status, 200);
+  const dadosSucesso = await sucesso.json();
+  assert.equal(dadosSucesso.meta.origemExtracao, 'pdf-texto');
+  assert.equal(dadosSucesso.materias.length, 1);
+  assert.equal(chamadas[0].conteudo.contents[0].parts.length, 1, 'PDF legível deve priorizar texto local sem inlineData');
+  assert.equal(Array.from(contadores.values())[0], 1);
+
+  // 6) Agora sim, tendo concluído 1 extração com sucesso (limite 1), a próxima é bloqueada com 429.
+  assert.equal((await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' })).status, 429);
+});

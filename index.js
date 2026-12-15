@@ -2,7 +2,7 @@ const express = require('express');
 const openapi = require('./docs/openapi');
 const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
-const { verificarUsuario, verificarAcessoIa } = require('./usuarioIa');
+const { verificarUsuario, verificarAcessoIa, estornarCotaIa } = require('./usuarioIa');
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
 const { obterMetricas } = require('./dashboardService');
@@ -69,11 +69,21 @@ app.get('/editais/:id', async (req, res) => {
 });
 
 app.post('/usuarios/editais/ia/cargos', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
-  res.json(await extrairCargos(req.body, { incluirDataProva: true }));
+  try {
+    res.json(await extrairCargos(req.body, { incluirDataProva: true }));
+  } catch (error) {
+    await estornarCotaIa(req);
+    throw error;
+  }
 });
 
 app.post('/usuarios/editais/ia/extrair-cargo', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
-  res.json(await extrairEdital(req.body));
+  try {
+    res.json(await extrairEdital(req.body));
+  } catch (error) {
+    await estornarCotaIa(req);
+    throw error;
+  }
 });
 
 app.post('/admin/extrair-edital', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
@@ -127,8 +137,11 @@ app.use((error, req, res, next) => {
     if (error.type === 'entity.too.large') return res.status(413).json({ erro: 'O JSON excede o limite de 4.5 MB.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
     if (error.retryAfterSegundos != null) res.set('Retry-After', String(Math.ceil(error.retryAfterSegundos)));
-    return res.status(error.status || 500).json({
-      erro: error.mensagemPublica || 'Falha ao processar a extração. Tente novamente.',
+    const status = error.status || 500;
+    const mensagem = error.mensagemPublica || 'Falha ao processar a extração. Tente novamente.';
+    return res.status(status).json({
+      erro: mensagem,
+      message: mensagem,
       ...(error.code ? { codigo: error.code } : {}),
       ...(error.cargosDisponiveis ? { cargosDisponiveis: error.cargosDisponiveis } : {}),
       ...(error.retryAfterSegundos != null ? { retryAfterSegundos: error.retryAfterSegundos } : {}),

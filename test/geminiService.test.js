@@ -995,3 +995,53 @@ test('PDF longo conserva início e fim do Anexo II mesmo com anexo de formulári
   assert.match(textoIndividual, /MATÉRIA FINAL DO ANEXO II/);
   assert.match(textoIndividual, /ANEXO III - MODELOS DE ATESTADO/);
 });
+
+test('cargoAlvo com parênteses, sigla QOM/PMPE, grau ° e OCR sem º corresponde sem 422', async () => {
+  const cargoAlvo = '2º Tenente (Oficial da Polícia Militar QOM) Clínica Geral';
+  const variacoes = [
+    { cargo: '2° Tenente da PMPE/QOM/Clínica Geral', lista: ['2° Tenente da PMPE/QOM/Clínica Geral', '2° Tenente da PMPE/QOM/Cirurgia Geral'] },
+    { cargo: '2 Tenente/QOM/Clínica Geral', lista: ['2 Tenente/QOM/Clínica Geral', '2 Tenente/QOM/Ortopedia'] },
+    { cargo: '2º Tenente Médico (QOM) - Clínica Geral', lista: ['2º Tenente Médico (QOM) - Clínica Geral', '2º Tenente Médico (QOM) - Cirurgia Geral'] },
+    // Gemini encontrou o cargo e extraiu matérias, mas omitiu a especialidade de cargosDisponiveis.
+    { cargo: '2º Tenente da Polícia Militar/Qom/Clínica Geral', lista: ['2º Tenente da Polícia Militar/Qopm', 'Soldado da Polícia Militar/Qpmg'] },
+  ];
+  for (const { cargo, lista } of variacoes) {
+    const resultado = await enviar([resposta('STOP', { ...dados, cargo, cargosDisponiveis: lista })], {
+      texto: 'Edital PMPE QOM', cargoAlvo,
+    });
+    assert.equal(resultado.status, 200, JSON.stringify({ cargo, body: resultado.body }));
+    assert.equal(resultado.body.meta.totalMaterias, 1);
+  }
+});
+
+test('JSON inválido, truncado ou matérias vazias acionam fallback para gemini-3.5-flash-lite', async () => {
+  process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+  process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+  try {
+    // 1) JSON inválido no modelo principal -> fallback para gemini-3.5-flash-lite.
+    const jsonQuebrado = resposta();
+    jsonQuebrado.corpo.candidates[0].content.parts[0].text = '{"orgao":';
+    let resultado = await enviar([jsonQuebrado, resposta()]);
+    assert.equal(resultado.status, 200);
+    assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.equal(resultado.body.meta.modelo, 'gemini-3.5-flash-lite');
+
+    // 2) MAX_TOKENS (JSON truncado) no modelo principal -> fallback para gemini-3.5-flash-lite.
+    chamadas = [];
+    resultado = await enviar([resposta('MAX_TOKENS'), resposta()]);
+    assert.equal(resultado.status, 200);
+    assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.equal(resultado.body.meta.modelo, 'gemini-3.5-flash-lite');
+
+    // 3) Matérias vazias persistentes no modelo principal -> retry texto completo + fallback para gemini-3.5-flash-lite.
+    chamadas = [];
+    const vazio = { ...dados, materias: [] };
+    resultado = await enviar([resposta('STOP', vazio), resposta('STOP', vazio), resposta()]);
+    assert.equal(resultado.status, 200);
+    assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    assert.equal(resultado.body.meta.modelo, 'gemini-3.5-flash-lite');
+  } finally {
+    process.env.GEMINI_MODEL = 'gemini-3.8-flash';
+    process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.8-flash';
+  }
+});
