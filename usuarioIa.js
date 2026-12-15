@@ -1,5 +1,15 @@
 const firebase = require('./firebaseAdmin');
 
+function ehEmailAdmin(email) {
+  const normalizado = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!normalizado) return false;
+  const admins = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map(item => item.trim().toLowerCase())
+    .filter(Boolean);
+  return admins.includes(normalizado);
+}
+
 async function verificarUsuario(req, res, next) {
   const bearer = req.get('Authorization')?.match(/^Bearer\s+(\S+)$/i);
   if (!bearer) return res.status(401).json({ erro: 'Envie um token Bearer do Firebase Authentication.' });
@@ -12,8 +22,7 @@ async function verificarUsuario(req, res, next) {
   if (!usuario.uid) return res.status(401).json({ erro: 'Token sem UID válido.' });
   const email = typeof usuario.email === 'string' ? usuario.email.trim().toLowerCase() : '';
   const nome = typeof usuario.name === 'string' ? usuario.name.trim() : '';
-  const admins = (process.env.ADMIN_EMAILS || '').toLowerCase().replace(/\s/g, '').split(',').filter(Boolean);
-  req.user = { uid: usuario.uid, email, nome, isAdmin: !!email && admins.includes(email) };
+  req.user = { uid: usuario.uid, email, nome, isAdmin: ehEmailAdmin(email) };
   next();
 }
 
@@ -21,7 +30,7 @@ async function verificarUsuario(req, res, next) {
 // as duas etapas, por dia UTC; reserva atomicamente para evitar corrida e estorna
 // automaticamente em falhas internas ou da IA (422, 502, 503, 504, etc.).
 async function verificarAcessoIa(req, res, next) {
-  if (req.user.isAdmin) return next();
+  if (req.user?.isAdmin || ehEmailAdmin(req.user?.email)) return next();
   const configurado = Number(process.env.USER_AI_DAILY_LIMIT ?? 5);
   if (!Number.isSafeInteger(configurado) || configurado < 0) {
     return res.status(503).json({ erro: 'Limite de IA configurado incorretamente.' });

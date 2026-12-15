@@ -185,6 +185,45 @@ test('503 persistente no 3.8 aciona 3.5 Flash-Lite após o retry existente', asy
   }
 });
 
+test('solicitarComFallback faz retry 503 no principal e no fallback com backoff injetável e log estruturado', async () => {
+  const { extrairEdital } = require('../geminiService');
+  const avisos = [];
+  const warnOriginal = console.warn;
+  console.warn = (...args) => avisos.push(args);
+  const esperas = [];
+  const aguardarFake = async ms => { esperas.push(ms); };
+  try {
+    respostas = [
+      { status: 503, corpo: { error: { message: 'Overloaded 1' } } },
+      { status: 503, corpo: { error: { message: 'Overloaded 2' } } },
+      { status: 503, corpo: { error: { message: 'Overloaded fallback 1' } } },
+      resposta(),
+    ];
+    const resultado = await extrairEdital(
+      { texto: 'Edital PM', cargoAlvo: 'Delegado' },
+      {
+        modeloPrincipal: 'gemini-3.5-flash-lite',
+        modeloFallback: 'gemini-3.8-flash',
+        aguardar: aguardarFake,
+        etapa: 'usuario-extrair-cargo',
+      },
+    );
+    assert.equal(resultado.meta.modelo, 'gemini-3.8-flash');
+    assert.deepEqual(chamadas.map(c => c.modelo), [
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-3.8-flash',
+    ]);
+    assert.deepEqual(esperas, [2000, 2500]);
+    assert.ok(avisos.some(([, d]) => d?.etapa === 'usuario-extrair-cargo' && d?.statusGemini === 503 && d?.proximoPasso === 'retry_mesmo_modelo'));
+    assert.ok(avisos.some(([, d]) => d?.etapa === 'usuario-extrair-cargo' && d?.statusGemini === 503 && d?.proximoPasso === 'fallback:gemini-3.8-flash'));
+    assert.ok(avisos.some(([, d]) => d?.etapa === 'usuario-extrair-cargo' && d?.statusGemini === 503 && d?.proximoPasso === 'retry_fallback'));
+  } finally {
+    console.warn = warnOriginal;
+  }
+});
+
 test('divide blocos longos e listas de leis sem separar artigos da mesma norma', async () => {
   const textoLongo = 'Princípios gerais do processo administrativo e sua aplicação aos atos da Administração Pública. ' +
     'Competência administrativa, delegação e avocação em diferentes órgãos e entidades. ' +

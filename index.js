@@ -78,9 +78,18 @@ app.get('/editais/:id', async (req, res) => {
   }
 });
 
+function opcoesModeloUsuario(etapa) {
+  const principal = process.env.USER_AI_GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+  const fallbackConfig = process.env.USER_AI_GEMINI_FALLBACK_MODEL?.trim();
+  const fallback = /^(?:none|off)$/i.test(fallbackConfig || '')
+    ? ''
+    : (fallbackConfig || 'gemini-3.8-flash');
+  return { modeloPrincipal: principal, modeloFallback: fallback, etapa };
+}
+
 app.post('/usuarios/editais/ia/cargos', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
   try {
-    res.json(await extrairCargos(req.body, { incluirDataProva: true }));
+    res.json(await extrairCargos(req.body, { incluirDataProva: true, ...opcoesModeloUsuario('usuario-cargos') }));
   } catch (error) {
     await estornarCotaIa(req);
     throw error;
@@ -89,7 +98,7 @@ app.post('/usuarios/editais/ia/cargos', verificarUsuario, express.json({ limit: 
 
 app.post('/usuarios/editais/ia/extrair-cargo', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
   try {
-    res.json(await extrairEdital(req.body));
+    res.json(await extrairEdital(req.body, opcoesModeloUsuario('usuario-extrair-cargo')));
   } catch (error) {
     await estornarCotaIa(req);
     throw error;
@@ -197,6 +206,14 @@ app.use((error, req, res, next) => {
     console.error('Falha na extração do usuário:', { name: error?.name, code: error?.code });
     if (error.type === 'entity.too.large') return res.status(413).json({ erro: 'O JSON excede o limite de 4.5 MB.' });
     if (error.type === 'entity.parse.failed') return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
+    if (error.code === 'GEMINI_COTA_EXCEDIDA' || error.code === 'GEMINI_503' || error.status === 429 || error.status === 503) {
+      const mensagem = 'O serviço de IA está temporariamente ocupado. Aguarde alguns segundos e tente novamente.';
+      return res.status(503).json({
+        erro: mensagem,
+        message: mensagem,
+        codigo: 'GEMINI_INDISPONIVEL',
+      });
+    }
     if (error.retryAfterSegundos != null) res.set('Retry-After', String(Math.ceil(error.retryAfterSegundos)));
     const status = error.status || 500;
     const mensagem = error.mensagemPublica || 'Falha ao processar a extração. Tente novamente.';

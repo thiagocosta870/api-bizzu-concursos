@@ -364,7 +364,24 @@ function erroGemini(status, corpo, retryAfter) {
   return falha(502, 'O Gemini está indisponível. Tente novamente em instantes.', code, detalhes);
 }
 
-async function solicitarGemini(modelo, apiKey, conteudo, signal, repetir503 = true) {
+function resolverModeloFallback(configurado) {
+  if (configurado === undefined) return modeloAlternativo();
+  const texto = textoLimpo(configurado);
+  return /^(?:none|off)$/i.test(texto) ? '' : texto;
+}
+
+function erroAbortado(error) {
+  return error?.name === 'TimeoutError' || error?.name === 'AbortError';
+}
+
+async function solicitarGemini(modelo, apiKey, conteudo, signal, opcoes = true) {
+  const cfg = typeof opcoes === 'boolean' ? { repetir503: opcoes } : (opcoes || {});
+  const repetir503 = cfg.repetir503 !== false;
+  const delayMs = typeof cfg.delayMs === 'number' && cfg.delayMs >= 0 ? cfg.delayMs : 2000;
+  const esperar = typeof cfg.aguardar === 'function' ? cfg.aguardar : aguardar;
+  const etapa = cfg.etapa || 'gemini';
+  const proximoPasso = cfg.proximoPasso || 'retry_mesmo_modelo';
+
   for (let tentativa = 0; ; tentativa++) {
     const resposta = await fetch(
       'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(modelo) + ':generateContent',
@@ -380,21 +397,49 @@ async function solicitarGemini(modelo, apiKey, conteudo, signal, repetir503 = tr
       throw error;
     });
     if (resposta.status !== 503 || tentativa !== 0 || !repetir503) return { resposta, corpo };
-    console.info('Gemini sobrecarregado; nova tentativa em 2 segundos.', { modelo, statusGemini: 503 });
+    console.warn('Gemini sobrecarregado; realizando retentativa curta.', {
+      etapa, modelo, statusGemini: 503, proximoPasso,
+    });
     // A espera respeita o mesmo prazo de toda a extração. Nunca repetir 429.
-    await aguardar(2000, undefined, { signal });
+    await esperar(delayMs, undefined, { signal });
   }
 }
 
-async function solicitarComFallback(modelo, apiKey, conteudo, signal, repetir503 = true) {
-  let resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, repetir503);
-  const alternativo = modeloAlternativo();
-  if ([429, 404, 503].includes(resultado.resposta.status) && alternativo && alternativo !== modelo) {
-    console.info('Gemini: tentando modelo alternativo.', {
-      modeloOriginal: modelo, modeloAlternativo: alternativo, statusGemini: resultado.resposta.status,
+async function solicitarComFallback(modelo, apiKey, conteudo, signal, opcoes = true) {
+  const cfg = typeof opcoes === 'boolean' ? { repetir503: opcoes } : (opcoes || {});
+  const repetir503 = cfg.repetir503 !== false;
+  const delayPrincipalMs = typeof cfg.delayMs === 'number' && cfg.delayMs >= 0 ? cfg.delayMs : 2000;
+  const delayFallbackMs = typeof cfg.delayFallbackMs === 'number' && cfg.delayFallbackMs >= 0
+    ? cfg.delayFallbackMs
+    : (typeof cfg.delayMs === 'number' && cfg.delayMs >= 0 ? cfg.delayMs : 2500);
+  const esperar = typeof cfg.aguardar === 'function' ? cfg.aguardar : aguardar;
+  const etapa = cfg.etapa || 'gemini';
+  const alternativo = resolverModeloFallback(cfg.modeloFallback);
+
+  let resultado;
+  let erroRede = null;
+  try {
+    resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, {
+      repetir503, delayMs: delayPrincipalMs, aguardar: esperar, etapa, proximoPasso: 'retry_mesmo_modelo',
+    });
+  } catch (error) {
+    if (erroAbortado(error) || !alternativo || alternativo === modelo) throw error;
+    erroRede = error;
+  }
+
+  const deveUsarFallback = (erroRede !== null || [429, 404, 503].includes(resultado.resposta.status)) &&
+    alternativo && alternativo !== modelo;
+  if (deveUsarFallback) {
+    console.warn('Gemini: acionando modelo fallback.', {
+      etapa,
+      modelo,
+      statusGemini: erroRede ? 'NETWORK_ERROR' : resultado.resposta.status,
+      proximoPasso: 'fallback:' + alternativo,
     });
     modelo = alternativo;
-    resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, false);
+    resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, {
+      repetir503, delayMs: delayFallbackMs, aguardar: esperar, etapa, proximoPasso: 'retry_fallback',
+    });
   }
   if (resultado.resposta.ok) console.info('Gemini: modelo que respondeu.', {
     modelo, modeloRespondido: resultado.corpo?.modelVersion || modelo,
@@ -474,11 +519,19 @@ function interpretarEdital(resposta, corpo, { entrada, modelo, origemExtracao, c
   };
 }
 
-async function extrairEdital(body) {
+async function extrairEdital(body, opcoes = {}) {
   const entrada = validarEntrada(body);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw falha(500, 'GEMINI_API_KEY não está configurada no servidor.');
-  let modelo = modeloPrincipal();
+  let modelo = textoLimpo(opcoes.modeloPrincipal) || modeloPrincipal();
+  const alternativo = resolverModeloFallback(opcoes.modeloFallback);
+  const opcoesRetry = {
+    modeloFallback: alternativo,
+    delayMs: opcoes.delayMs,
+    delayFallbackMs: opcoes.delayFallbackMs,
+    aguardar: opcoes.aguardar,
+    etapa: opcoes.etapa || 'extrair-edital',
+  };
   const { origemExtracao, textoEntrada, textoCompleto, pdf } = await prepararDocumento(entrada);
   if (pdf) {
     console.info('Preparação do PDF para extração:', {
@@ -574,8 +627,10 @@ async function extrairEdital(body) {
   const signal = AbortSignal.timeout(110000);
   const chamarModelo = async (modeloAlvo, { permitirFallbackHttp = true } = {}) => {
     const executar = async (m, repetir503) => (permitirFallbackHttp
-      ? solicitarComFallback(m, apiKey, conteudo, signal, repetir503)
-      : solicitarGemini(m, apiKey, conteudo, signal, repetir503).then(r => ({ ...r, modelo: m })));
+      ? solicitarComFallback(m, apiKey, conteudo, signal, { ...opcoesRetry, repetir503 })
+      : solicitarGemini(m, apiKey, conteudo, signal, {
+        ...opcoesRetry, repetir503, delayMs: opcoesRetry.delayFallbackMs ?? opcoesRetry.delayMs ?? 2500, proximoPasso: 'retry_fallback',
+      }).then(r => ({ ...r, modelo: m })));
     try {
       let res = await executar(modeloAlvo, true);
       const mensagem = textoLimpo(res.corpo?.error?.message);
@@ -610,7 +665,6 @@ async function extrairEdital(body) {
   ({ resposta, corpo, modelo } = await chamarModelo(modelo));
 
   const contexto = { entrada, modelo, origemExtracao };
-  const alternativo = modeloAlternativo();
   const erroRecuperavelModelo = error => ['GEMINI_JSON_INVALIDO', 'MAX_TOKENS', 'GEMINI_CARGO_INVALIDO'].includes(error?.code);
   const interpretarComFallbackModelo = async () => {
     try {
@@ -780,11 +834,13 @@ function validarResultadoCargos(dados) {
     cargosIgnoradosSemConteudo: Array.from(ignorados.values()) };
 }
 
-async function extrairCargos(body, { incluirDataProva = false } = {}) {
+async function extrairCargos(body, opcoes = {}) {
+  const { incluirDataProva = false } = opcoes;
   const entrada = validarEntradaCargos(body);
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw falha(500, 'GEMINI_API_KEY não está configurada no servidor.');
-  let modelo = modeloPrincipal();
+  let modelo = textoLimpo(opcoes.modeloPrincipal) || modeloPrincipal();
+  const alternativo = resolverModeloFallback(opcoes.modeloFallback);
   const { textoCompleto: textoEntrada, origemExtracao, pdf } = await prepararDocumento(entrada);
   if (pdf) {
     console.info('Preparação do PDF para detecção de cargos:', {
@@ -836,7 +892,13 @@ async function extrairCargos(body, { incluirDataProva = false } = {}) {
   let corpo;
   try {
     const signal = AbortSignal.timeout(110000);
-    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal));
+    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal, {
+      modeloFallback: alternativo,
+      delayMs: opcoes.delayMs,
+      delayFallbackMs: opcoes.delayFallbackMs,
+      aguardar: opcoes.aguardar,
+      etapa: opcoes.etapa || 'extrair-cargos',
+    }));
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       throw falha(504, 'O Gemini demorou demais para responder. Tente novamente.', 'GEMINI_TIMEOUT');
@@ -1078,4 +1140,4 @@ async function extrairEditaisLote(body) {
   return { editais: editaisNormalizados };
 }
 
-module.exports = { extrairEdital, extrairCargos, extrairEditaisLote };
+module.exports = { extrairEdital, extrairCargos, extrairEditaisLote, solicitarComFallback };

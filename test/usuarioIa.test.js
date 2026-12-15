@@ -164,13 +164,19 @@ test('IA do usuário: falhas 422/502/503/504 não descontam cota diária e 422 r
   assert.equal((await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' })).status, 502);
   assert.equal(Array.from(contadores.values())[0], 0);
 
-  // 3) Falha 503 (ambos os modelos sobrecarregados) estorna cota.
+  // 3) Falha 503 (ambos os modelos sobrecarregados) retorna 503 GEMINI_INDISPONIVEL e estorna cota.
   respostas = [
     { status: 503, corpo: { error: { message: 'Overloaded' } } },
     { status: 503, corpo: { error: { message: 'Overloaded' } } },
     { status: 503, corpo: { error: { message: 'Overloaded' } } },
+    { status: 503, corpo: { error: { message: 'Overloaded' } } },
   ];
-  assert.equal((await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' })).status, 503);
+  const r503 = await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' });
+  assert.equal(r503.status, 503);
+  const b503 = await r503.json();
+  assert.equal(b503.codigo, 'GEMINI_INDISPONIVEL');
+  assert.equal(b503.erro, 'O serviço de IA está temporariamente ocupado. Aguarde alguns segundos e tente novamente.');
+  assert.equal(b503.message, b503.erro);
   assert.equal(Array.from(contadores.values())[0], 0);
 
   // 4) Falha 504 (timeout) estorna cota.
@@ -204,4 +210,113 @@ test('IA do usuário: falhas 422/502/503/504 não descontam cota diária e 422 r
 
   // 6) Agora sim, tendo concluído 1 extração com sucesso (limite 1), a próxima é bloqueada com 429.
   assert.equal((await enviar({ texto: 'Edital PM', cargoAlvo: 'Delegado' })).status, 429);
+});
+
+test('IA do usuário: padrão 3.5-flash-lite -> 3.8-flash, 429 do Gemini vira 503 sem gastar cota e bypass admin case-insensitive', async t => {
+  const firebase = require('../firebaseAdmin');
+  const originalAuth = firebase.obterAuth;
+  const originalDb = firebase.obterFirestore;
+  const originalFetch = global.fetch;
+  const originalWarn = console.warn;
+  const originalError = console.error;
+  const ambiente = { ...process.env };
+  const contadores = new Map();
+  let respostas = [];
+  let chamadas = [];
+
+  console.warn = () => {};
+  console.error = () => {};
+  firebase.obterAuth = () => ({
+    verifyIdToken: async token => {
+      if (token === 'admin-maiusculo') return { uid: 'adm-1', email: '  ADMIN@Example.COM ' };
+      return { uid: token, email: token + '@example.com' };
+    },
+  });
+  firebase.obterFirestore = () => ({
+    collection: () => ({ doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) }),
+    runTransaction: async fn => fn({
+      get: async ref => ({ exists: contadores.has(ref), data: () => ({ total: contadores.get(ref) }) }),
+      set: (ref, dados) => contadores.set(ref, dados.total),
+    }),
+  });
+  global.fetch = async (url, opcoes) => {
+    chamadas.push({ modelo: url.match(/\/models\/([^:]+):/)?.[1], conteudo: JSON.parse(opcoes.body) });
+    const item = respostas.shift();
+    return {
+      ok: item.status === 200,
+      status: item.status,
+      headers: new Headers(),
+      json: async () => item.corpo,
+    };
+  };
+
+  process.env.GEMINI_API_KEY = 'teste';
+  delete process.env.USER_AI_GEMINI_MODEL;
+  delete process.env.USER_AI_GEMINI_FALLBACK_MODEL;
+  process.env.ADMIN_EMAILS = '  outro@example.com ,  admin@example.com  ';
+  process.env.USER_AI_DAILY_LIMIT = '1';
+
+  const app = require('../index');
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    firebase.obterAuth = originalAuth;
+    firebase.obterFirestore = originalDb;
+    global.fetch = originalFetch;
+    console.warn = originalWarn;
+    console.error = originalError;
+    for (const key of ['GEMINI_API_KEY', 'USER_AI_GEMINI_MODEL', 'USER_AI_GEMINI_FALLBACK_MODEL', 'ADMIN_EMAILS', 'USER_AI_DAILY_LIMIT']) {
+      if (ambiente[key] === undefined) delete process.env[key]; else process.env[key] = ambiente[key];
+    }
+  });
+
+  const enviar = (rota, token, body) => originalFetch(
+    `http://127.0.0.1:${server.address().port}${rota}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify(body),
+    });
+  const resp = payload => ({
+    status: 200,
+    corpo: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(payload) }] } }] },
+  });
+
+  // 1) 429 do Google Gemini em ambos os modelos vira HTTP 503 GEMINI_INDISPONIVEL e estorna a cota.
+  respostas = [
+    { status: 429, corpo: { error: { message: 'Quota exceeded' } } },
+    { status: 429, corpo: { error: { message: 'Quota exceeded' } } },
+  ];
+  const rGemini429 = await enviar('/usuarios/editais/ia/cargos', 'aluno-1', { texto: 'Edital público' });
+  assert.equal(rGemini429.status, 503);
+  const bGemini429 = await rGemini429.json();
+  assert.equal(bGemini429.codigo, 'GEMINI_INDISPONIVEL');
+  assert.equal(bGemini429.erro, 'O serviço de IA está temporariamente ocupado. Aguarde alguns segundos e tente novamente.');
+  assert.equal(bGemini429.message, bGemini429.erro);
+  assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.equal(Array.from(contadores.values())[0], 0);
+
+  // 2) Fallback 3.5-flash-lite (429) -> 3.8-flash (200) recupera com sucesso na rota extrair-cargo.
+  chamadas = [];
+  respostas = [
+    { status: 429, corpo: { error: { message: 'Rate limit' } } },
+    resp({
+      cargoEncontrado: true, cargosDisponiveis: ['Analista'], orgao: 'Prefeitura', cargo: 'Analista',
+      nivel: 'Superior', dataProva: '2027-03-21', materias: [{ nome: 'Português', assuntos: ['Sintaxe'] }],
+    }),
+  ];
+  const ok = await enviar('/usuarios/editais/ia/extrair-cargo', 'aluno-1', { texto: 'Edital público', cargoAlvo: 'Analista' });
+  assert.equal(ok.status, 200);
+  const bOk = await ok.json();
+  assert.equal(bOk.meta.modelo, 'gemini-3.8-flash');
+  assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+  assert.equal(Array.from(contadores.values())[0], 1);
+
+  // 3) Bypass de admin case-insensitive com espaços em ADMIN_EMAILS mesmo com USER_AI_DAILY_LIMIT=0.
+  process.env.USER_AI_DAILY_LIMIT = '0';
+  chamadas = [];
+  respostas = [resp({ orgao: 'Prefeitura', dataProva: '', cargos: [{ nome: 'Analista', nivel: 'Superior' }] })];
+  const okAdmin = await enviar('/usuarios/editais/ia/cargos', 'admin-maiusculo', { texto: 'Edital público' });
+  assert.equal(okAdmin.status, 200);
+  assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.5-flash-lite']);
 });
