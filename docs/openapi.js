@@ -40,9 +40,12 @@ module.exports = {
   servers: [{ url: '/', description: 'Mesma origem da documentação (local ou produção).' }],
   tags: [
     { name: 'Público' },
+    { name: 'Usuário/IA' },
+    { name: 'Usuário/Suporte' },
     { name: 'Admin/Editais' },
     { name: 'Admin/Notificações' },
     { name: 'Admin/Dashboard' },
+    { name: 'Admin/Suporte' },
     { name: 'Documentação' },
   ],
   components: {
@@ -252,6 +255,97 @@ module.exports = {
         type: 'object', required: ['periodo', 'analytics', 'firestore'],
         properties: { periodo: ref('PeriodoMetricas'), analytics: ref('AnalyticsMetricas'), firestore: ref('FirestoreMetricas') },
       },
+      SuporteAnexo: {
+        type: 'object',
+        required: ['url', 'storagePath', 'nomeArquivo', 'mimeType', 'tamanhoBytes'],
+        properties: {
+          url: { type: 'string', format: 'uri', description: 'URL HTTPS válida do Firebase Storage.' },
+          storagePath: { type: 'string', description: 'Caminho estritamente sob usuarios/{uid}/suporte/.' },
+          nomeArquivo: { type: 'string', maxLength: 255 },
+          mimeType: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/webp'] },
+          tamanhoBytes: { type: 'integer', minimum: 1, maximum: 5242880 },
+        },
+      },
+      SuporteChamado: {
+        type: 'object',
+        required: ['id', 'uid', 'usuarioNome', 'usuarioEmail', 'categoria', 'assunto', 'status', 'ultimaMensagem', 'totalAnexos', 'naoLidoUsuario', 'naoLidoAdmin', 'criadoEm', 'atualizadoEm'],
+        properties: {
+          id: { type: 'string' },
+          uid: { type: 'string' },
+          usuarioNome: { type: 'string' },
+          usuarioEmail: { type: 'string' },
+          categoria: { type: 'string', enum: ['duvida', 'bug', 'sugestao', 'edital', 'privacidade'] },
+          assunto: { type: 'string', minLength: 3, maxLength: 120 },
+          status: { type: 'string', enum: ['aberto', 'respondido', 'resolvido'] },
+          ultimaMensagem: { type: 'string', maxLength: 160 },
+          totalAnexos: { type: 'integer', minimum: 0 },
+          naoLidoUsuario: { type: 'boolean' },
+          naoLidoAdmin: { type: 'boolean' },
+          plataforma: { type: 'string' },
+          versaoApp: { type: 'string' },
+          criadoEm: { type: 'string', format: 'date-time', nullable: true },
+          atualizadoEm: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      SuporteMensagem: {
+        type: 'object',
+        required: ['id', 'autorTipo', 'autorNome', 'autorEmail', 'texto', 'anexos', 'criadoEm'],
+        properties: {
+          id: { type: 'string' },
+          autorTipo: { type: 'string', enum: ['usuario', 'admin'] },
+          autorNome: { type: 'string' },
+          autorEmail: { type: 'string' },
+          texto: { type: 'string', maxLength: 2000 },
+          anexos: { type: 'array', maxItems: 4, items: ref('SuporteAnexo') },
+          criadoEm: { type: 'string', format: 'date-time', nullable: true },
+        },
+      },
+      SuporteResumoAdmin: {
+        type: 'object',
+        required: ['total', 'abertos', 'respondidos', 'resolvidos', 'naoLidos'],
+        properties: {
+          total: { type: 'integer' },
+          abertos: { type: 'integer' },
+          respondidos: { type: 'integer' },
+          resolvidos: { type: 'integer' },
+          naoLidos: { type: 'integer' },
+        },
+      },
+      EntradaCriarChamado: {
+        type: 'object',
+        required: ['categoria', 'assunto'],
+        properties: {
+          categoria: { type: 'string', enum: ['duvida', 'bug', 'sugestao', 'edital', 'privacidade'] },
+          assunto: { type: 'string', minLength: 3, maxLength: 120 },
+          mensagem: { type: 'string', maxLength: 2000, description: 'Obrigatória (2 a 2000 caracteres) quando não houver anexos.' },
+          anexos: { type: 'array', maxItems: 4, items: ref('SuporteAnexo') },
+          plataforma: { type: 'string' },
+          versaoApp: { type: 'string' },
+        },
+      },
+      EntradaMensagemSuporte: {
+        type: 'object',
+        properties: {
+          texto: { type: 'string', maxLength: 2000, description: 'Obrigatório (2 a 2000 caracteres) quando não houver anexos.' },
+          anexos: { type: 'array', maxItems: 4, items: ref('SuporteAnexo') },
+        },
+      },
+      EntradaResponderSuporte: {
+        type: 'object',
+        required: ['texto'],
+        properties: {
+          texto: { type: 'string', minLength: 2, maxLength: 2000 },
+          status: { type: 'string', enum: ['respondido', 'resolvido'], default: 'respondido' },
+          notificarPush: { type: 'boolean', default: true },
+        },
+      },
+      EntradaStatusSuporte: {
+        type: 'object',
+        required: ['status'],
+        properties: {
+          status: { type: 'string', enum: ['aberto', 'respondido', 'resolvido'] },
+        },
+      },
     },
   },
   paths: {
@@ -333,6 +427,135 @@ module.exports = {
       responses: { 200: json('Retorna dados do Firestore mesmo quando Analytics está indisponível.', ref('Metricas')),
         ...errosAdmin, 400: erro('dias deve ser 7, 28 ou 90.'), 500: erro('Falha ao carregar as métricas do dashboard.') },
     } },
+    '/usuarios/suporte/chamados': {
+      get: {
+        tags: ['Usuário/Suporte'], summary: 'Lista os chamados do usuário autenticado', security: segurancaAdmin,
+        responses: {
+          200: json('Chamados do usuário ordenados por atualizadoEm decrescente.', {
+            type: 'object', required: ['chamados'],
+            properties: { chamados: { type: 'array', items: ref('SuporteChamado') } },
+          }),
+          401: erro('Token ausente, inválido ou expirado.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+      post: {
+        tags: ['Usuário/Suporte'], summary: 'Abre um novo chamado de suporte com até 4 anexos de imagem', security: segurancaAdmin,
+        requestBody: bodyJson(ref('EntradaCriarChamado')),
+        responses: {
+          201: json('Chamado criado e primeira mensagem registrada.', {
+            type: 'object', required: ['chamado', 'mensagem'],
+            properties: { chamado: ref('SuporteChamado'), mensagem: ref('SuporteMensagem') },
+          }),
+          400: erro('Dados ou anexos inválidos.'),
+          401: erro('Token ausente, inválido ou expirado.'),
+          429: erro('Limite máximo de 5 chamados em aberto atingido.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+    },
+    '/usuarios/suporte/chamados/{id}': {
+      get: {
+        tags: ['Usuário/Suporte'], summary: 'Obtém detalhes e mensagens de um chamado do usuário e marca como lido', security: segurancaAdmin,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          200: json('Chamado e mensagens em ordem cronológica.', {
+            type: 'object', required: ['chamado', 'mensagens'],
+            properties: { chamado: ref('SuporteChamado'), mensagens: { type: 'array', items: ref('SuporteMensagem') } },
+          }),
+          401: erro('Token ausente, inválido ou expirado.'),
+          403: erro('Chamado pertence a outro usuário.'),
+          404: erro('Chamado não encontrado.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+    },
+    '/usuarios/suporte/chamados/{id}/mensagens': {
+      post: {
+        tags: ['Usuário/Suporte'], summary: 'Adiciona uma nova mensagem do usuário ao chamado', security: segurancaAdmin,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: bodyJson(ref('EntradaMensagemSuporte')),
+        responses: {
+          201: json('Mensagem adicionada e chamado atualizado.', {
+            type: 'object', required: ['chamado', 'mensagem'],
+            properties: { chamado: ref('SuporteChamado'), mensagem: ref('SuporteMensagem') },
+          }),
+          400: erro('Texto ou anexos inválidos.'),
+          401: erro('Token ausente, inválido ou expirado.'),
+          403: erro('Chamado pertence a outro usuário.'),
+          404: erro('Chamado não encontrado.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+    },
+    '/admin/suporte/chamados': {
+      get: {
+        tags: ['Admin/Suporte'], summary: 'Lista chamados de suporte com resumo e filtros', security: segurancaAdmin,
+        parameters: [
+          { name: 'status', in: 'query', required: false, schema: { type: 'string', enum: ['aberto', 'respondido', 'resolvido'] } },
+          { name: 'categoria', in: 'query', required: false, schema: { type: 'string', enum: ['duvida', 'bug', 'sugestao', 'edital', 'privacidade'] } },
+          { name: 'busca', in: 'query', required: false, schema: { type: 'string' } },
+        ],
+        responses: {
+          200: json('Resumo geral e lista filtrada de chamados.', {
+            type: 'object', required: ['resumo', 'chamados'],
+            properties: { resumo: ref('SuporteResumoAdmin'), chamados: { type: 'array', items: ref('SuporteChamado') } },
+          }),
+          ...errosAdmin,
+          400: erro('Filtro inválido.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+    },
+    '/admin/suporte/chamados/{id}': {
+      get: {
+        tags: ['Admin/Suporte'], summary: 'Obtém chamado e mensagens no painel admin e marca como lido', security: segurancaAdmin,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: {
+          200: json('Chamado e mensagens.', {
+            type: 'object', required: ['chamado', 'mensagens'],
+            properties: { chamado: ref('SuporteChamado'), mensagens: { type: 'array', items: ref('SuporteMensagem') } },
+          }),
+          ...errosAdmin,
+          404: erro('Chamado não encontrado.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+    },
+    '/admin/suporte/chamados/{id}/responder': {
+      post: {
+        tags: ['Admin/Suporte'], summary: 'Responde a um chamado e envia notificação/push opcional', security: segurancaAdmin,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: bodyJson(ref('EntradaResponderSuporte')),
+        responses: {
+          200: json('Resposta gravada e status de envio de push.', {
+            type: 'object', required: ['chamado', 'mensagem', 'pushEnviado'],
+            properties: { chamado: ref('SuporteChamado'), mensagem: ref('SuporteMensagem'), pushEnviado: { type: 'boolean' } },
+          }),
+          ...errosAdmin,
+          400: erro('Dados da resposta inválidos.'),
+          404: erro('Chamado não encontrado.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+    },
+    '/admin/suporte/chamados/{id}/status': {
+      patch: {
+        tags: ['Admin/Suporte'], summary: 'Atualiza o status de um chamado', security: segurancaAdmin,
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: bodyJson(ref('EntradaStatusSuporte')),
+        responses: {
+          200: json('Chamado atualizado.', {
+            type: 'object', required: ['chamado'],
+            properties: { chamado: ref('SuporteChamado') },
+          }),
+          ...errosAdmin,
+          400: erro('Status inválido.'),
+          404: erro('Chamado não encontrado.'),
+          500: erro('Falha ao processar o chamado de suporte.'),
+        },
+      },
+    },
     '/api-docs': { get: { tags: ['Documentação'], summary: 'Interface Swagger UI',
       responses: { 200: { description: 'Página HTML da documentação.', content: { 'text/html': { schema: { type: 'string' } } } } },
     } },

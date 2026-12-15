@@ -11,8 +11,9 @@ async function verificarUsuario(req, res, next) {
   }
   if (!usuario.uid) return res.status(401).json({ erro: 'Token sem UID válido.' });
   const email = typeof usuario.email === 'string' ? usuario.email.trim().toLowerCase() : '';
+  const nome = typeof usuario.name === 'string' ? usuario.name.trim() : '';
   const admins = (process.env.ADMIN_EMAILS || '').toLowerCase().replace(/\s/g, '').split(',').filter(Boolean);
-  req.user = { uid: usuario.uid, email, isAdmin: !!email && admins.includes(email) };
+  req.user = { uid: usuario.uid, email, nome, isAdmin: !!email && admins.includes(email) };
   next();
 }
 

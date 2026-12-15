@@ -6,12 +6,22 @@ const { verificarUsuario, verificarAcessoIa, estornarCotaIa } = require('./usuar
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
 const { obterMetricas } = require('./dashboardService');
+const {
+  listarChamadosUsuario,
+  criarChamadoUsuario,
+  obterChamadoUsuario,
+  adicionarMensagemUsuario,
+  listarChamadosAdmin,
+  obterChamadoAdmin,
+  responderChamadoAdmin,
+  atualizarStatusChamadoAdmin,
+} = require('./suporteService');
 const app = express();
 
 
 app.use((req, res, next) => {
   res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.sendStatus(200);
   next();
@@ -86,6 +96,38 @@ app.post('/usuarios/editais/ia/extrair-cargo', verificarUsuario, express.json({ 
   }
 });
 
+app.get('/usuarios/suporte/chamados', verificarUsuario, async (req, res) => {
+  res.json(await listarChamadosUsuario(req.user));
+});
+
+app.post('/usuarios/suporte/chamados', verificarUsuario, express.json({ limit: '1mb' }), async (req, res) => {
+  res.status(201).json(await criarChamadoUsuario(req.user, req.body));
+});
+
+app.get('/usuarios/suporte/chamados/:id', verificarUsuario, async (req, res) => {
+  res.json(await obterChamadoUsuario(req.user, req.params.id));
+});
+
+app.post('/usuarios/suporte/chamados/:id/mensagens', verificarUsuario, express.json({ limit: '1mb' }), async (req, res) => {
+  res.status(201).json(await adicionarMensagemUsuario(req.user, req.params.id, req.body));
+});
+
+app.get('/admin/suporte/chamados', verificarAdmin, async (req, res) => {
+  res.json(await listarChamadosAdmin(req.query));
+});
+
+app.get('/admin/suporte/chamados/:id', verificarAdmin, async (req, res) => {
+  res.json(await obterChamadoAdmin(req.params.id));
+});
+
+app.post('/admin/suporte/chamados/:id/responder', verificarAdmin, express.json({ limit: '1mb' }), async (req, res) => {
+  res.json(await responderChamadoAdmin(req.admin, req.params.id, req.body));
+});
+
+app.patch('/admin/suporte/chamados/:id/status', verificarAdmin, express.json({ limit: '1mb' }), async (req, res) => {
+  res.json(await atualizarStatusChamadoAdmin(req.params.id, req.body));
+});
+
 app.post('/admin/extrair-edital', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await extrairEdital(req.body));
 });
@@ -131,6 +173,25 @@ function ocultarCredenciais(valor) {
 }
 
 app.use((error, req, res, next) => {
+  if (req.route?.path.startsWith('/usuarios/suporte/') || req.route?.path.startsWith('/admin/suporte/')) {
+    if (res.headersSent) return next(error);
+    console.error('Falha no módulo de suporte:', { name: error?.name, code: error?.code });
+    if (error.type === 'entity.too.large') {
+      const msg = 'O JSON excede o limite de 1 MB.';
+      return res.status(413).json({ erro: msg, message: msg });
+    }
+    if (error.type === 'entity.parse.failed') {
+      const msg = 'O corpo da requisição deve conter JSON válido.';
+      return res.status(400).json({ erro: msg, message: msg });
+    }
+    const status = error.status || 500;
+    const mensagem = error.mensagemPublica || 'Falha ao processar o chamado de suporte.';
+    return res.status(status).json({
+      erro: mensagem,
+      message: mensagem,
+      ...(error.code ? { codigo: error.code } : {}),
+    });
+  }
   if (req.route?.path.startsWith('/usuarios/editais/ia/')) {
     if (res.headersSent) return next(error);
     console.error('Falha na extração do usuário:', { name: error?.name, code: error?.code });
