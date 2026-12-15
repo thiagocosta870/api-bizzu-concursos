@@ -105,18 +105,37 @@ function encontrarCargos(cargos, solicitado) {
   const termos = termosCargo(solicitado);
   if (!termos.size) return [];
   const listaTermos = Array.from(termos);
+  const identidadeSolicitado = [...listaTermos].sort().join(' ');
+  const chaveSolicitado = chaveNome(normalizarCargo(solicitado));
   const quadrosSolicitados = listaTermos.filter(termo => RE_QUADRO.test(termo));
+  const corpSolicitada = termos.has('bombeiro') && !termos.has('policia')
+    ? 'bombeiro'
+    : (termos.has('policia') && !termos.has('bombeiro') ? 'policia' : '');
+
+  const corporacaoCompativel = disponiveis => {
+    if (corpSolicitada === 'bombeiro' && disponiveis.has('policia') && !disponiveis.has('bombeiro')) return false;
+    if (corpSolicitada === 'policia' && disponiveis.has('bombeiro') && !disponiveis.has('policia')) return false;
+    return true;
+  };
+
   const coletar = predicado => {
     const encontrados = new Map();
     for (const cargo of cargos) {
       const disponiveis = termosCargo(cargo);
-      if (!predicado(disponiveis)) continue;
+      if (!corporacaoCompativel(disponiveis)) continue;
+      if (!predicado(disponiveis, cargo)) continue;
       // Grafias equivalentes não tornam um mesmo cargo artificialmente ambíguo.
       const identidade = Array.from(disponiveis).sort().join(' ');
       if (!encontrados.has(identidade)) encontrados.set(identidade, cargo);
     }
     return Array.from(encontrados.values());
   };
+
+  // 0) Correspondência exata normalizada ou conjunto idêntico de termos com 1 único cargo.
+  const exatosIdenticos = coletar((disponiveis, cargo) =>
+    chaveNome(normalizarCargo(cargo)) === chaveSolicitado ||
+    Array.from(disponiveis).sort().join(' ') === identidadeSolicitado);
+  if (exatosIdenticos.length === 1) return exatosIdenticos;
 
   // 1) Correspondência estrita: todos os termos solicitados presentes no cargo do edital.
   const exatos = coletar(disponiveis => listaTermos.every(termo => disponiveis.has(termo)));
@@ -374,15 +393,43 @@ function erroAbortado(error) {
   return error?.name === 'TimeoutError' || error?.name === 'AbortError';
 }
 
-async function solicitarGemini(modelo, apiKey, conteudo, signal, opcoes = true) {
+function criarOrcamentoTempo(timeoutTotalMs = 110000, timeoutTentativaMs = 0) {
+  const total = typeof timeoutTotalMs === 'number' && timeoutTotalMs > 0 ? timeoutTotalMs : 110000;
+  const porTentativa = typeof timeoutTentativaMs === 'number' && timeoutTentativaMs > 0 ? timeoutTentativaMs : 0;
+  const deadline = Date.now() + total;
+  const signalCompartilhado = porTentativa ? null : AbortSignal.timeout(total);
+  return {
+    tempoRestante: () => Math.max(0, deadline - Date.now()),
+    temOrcamento: (minimoMs = 4000) => (deadline - Date.now()) >= minimoMs,
+    obterSignal: () => {
+      if (signalCompartilhado) return signalCompartilhado;
+      const restante = deadline - Date.now();
+      if (restante <= 0) {
+        const erro = new Error('Orçamento de tempo excedido.');
+        erro.name = 'TimeoutError';
+        throw erro;
+      }
+      return AbortSignal.timeout(Math.min(restante, porTentativa));
+    },
+  };
+}
+
+async function solicitarGemini(modelo, apiKey, conteudo, signalOuOrcamento, opcoes = true) {
   const cfg = typeof opcoes === 'boolean' ? { repetir503: opcoes } : (opcoes || {});
   const repetir503 = cfg.repetir503 !== false;
   const delayMs = typeof cfg.delayMs === 'number' && cfg.delayMs >= 0 ? cfg.delayMs : 2000;
   const esperar = typeof cfg.aguardar === 'function' ? cfg.aguardar : aguardar;
   const etapa = cfg.etapa || 'gemini';
   const proximoPasso = cfg.proximoPasso || 'retry_mesmo_modelo';
+  const obterSignal = typeof signalOuOrcamento?.obterSignal === 'function'
+    ? () => signalOuOrcamento.obterSignal()
+    : () => signalOuOrcamento;
+  const temOrcamento = typeof signalOuOrcamento?.temOrcamento === 'function'
+    ? min => signalOuOrcamento.temOrcamento(min)
+    : () => true;
 
   for (let tentativa = 0; ; tentativa++) {
+    const signal = obterSignal();
     const resposta = await fetch(
       'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(modelo) + ':generateContent',
       {
@@ -396,16 +443,18 @@ async function solicitarGemini(modelo, apiKey, conteudo, signal, opcoes = true) 
       if (error instanceof SyntaxError) return null;
       throw error;
     });
-    if (resposta.status !== 503 || tentativa !== 0 || !repetir503) return { resposta, corpo };
+    if (resposta.status !== 503 || tentativa !== 0 || !repetir503 || !temOrcamento(delayMs + 3000)) {
+      return { resposta, corpo };
+    }
     console.warn('Gemini sobrecarregado; realizando retentativa curta.', {
       etapa, modelo, statusGemini: 503, proximoPasso,
     });
     // A espera respeita o mesmo prazo de toda a extração. Nunca repetir 429.
-    await esperar(delayMs, undefined, { signal });
+    await esperar(delayMs, undefined, { signal: obterSignal() });
   }
 }
 
-async function solicitarComFallback(modelo, apiKey, conteudo, signal, opcoes = true) {
+async function solicitarComFallback(modelo, apiKey, conteudo, signalOuOrcamento, opcoes = true) {
   const cfg = typeof opcoes === 'boolean' ? { repetir503: opcoes } : (opcoes || {});
   const repetir503 = cfg.repetir503 !== false;
   const delayPrincipalMs = typeof cfg.delayMs === 'number' && cfg.delayMs >= 0 ? cfg.delayMs : 2000;
@@ -415,20 +464,23 @@ async function solicitarComFallback(modelo, apiKey, conteudo, signal, opcoes = t
   const esperar = typeof cfg.aguardar === 'function' ? cfg.aguardar : aguardar;
   const etapa = cfg.etapa || 'gemini';
   const alternativo = resolverModeloFallback(cfg.modeloFallback);
+  const temOrcamento = typeof signalOuOrcamento?.temOrcamento === 'function'
+    ? min => signalOuOrcamento.temOrcamento(min)
+    : () => true;
 
   let resultado;
   let erroRede = null;
   try {
-    resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, {
+    resultado = await solicitarGemini(modelo, apiKey, conteudo, signalOuOrcamento, {
       repetir503, delayMs: delayPrincipalMs, aguardar: esperar, etapa, proximoPasso: 'retry_mesmo_modelo',
     });
   } catch (error) {
-    if (erroAbortado(error) || !alternativo || alternativo === modelo) throw error;
+    if (erroAbortado(error) || !alternativo || alternativo === modelo || !temOrcamento(4000)) throw error;
     erroRede = error;
   }
 
   const deveUsarFallback = (erroRede !== null || [429, 404, 503].includes(resultado.resposta.status)) &&
-    alternativo && alternativo !== modelo;
+    alternativo && alternativo !== modelo && temOrcamento(4000);
   if (deveUsarFallback) {
     console.warn('Gemini: acionando modelo fallback.', {
       etapa,
@@ -437,7 +489,7 @@ async function solicitarComFallback(modelo, apiKey, conteudo, signal, opcoes = t
       proximoPasso: 'fallback:' + alternativo,
     });
     modelo = alternativo;
-    resultado = await solicitarGemini(modelo, apiKey, conteudo, signal, {
+    resultado = await solicitarGemini(modelo, apiKey, conteudo, signalOuOrcamento, {
       repetir503, delayMs: delayFallbackMs, aguardar: esperar, etapa, proximoPasso: 'retry_fallback',
     });
   }
@@ -623,24 +675,24 @@ async function extrairEdital(body, opcoes = {}) {
 
   let resposta;
   let corpo;
-  // Todas as tentativas de extração compartilham o mesmo limite de tempo.
-  const signal = AbortSignal.timeout(110000);
-  const chamarModelo = async (modeloAlvo, { permitirFallbackHttp = true } = {}) => {
-    const executar = async (m, repetir503) => (permitirFallbackHttp
-      ? solicitarComFallback(m, apiKey, conteudo, signal, { ...opcoesRetry, repetir503 })
-      : solicitarGemini(m, apiKey, conteudo, signal, {
-        ...opcoesRetry, repetir503, delayMs: opcoesRetry.delayFallbackMs ?? opcoesRetry.delayMs ?? 2500, proximoPasso: 'retry_fallback',
+  // Todas as tentativas de extração compartilham o mesmo orçamento de tempo.
+  const orcamento = criarOrcamentoTempo(opcoes.timeoutTotalMs, opcoes.timeoutTentativaMs);
+  const chamarModelo = async (modeloAlvo, { permitirFallbackHttp = true, repetir503 = true } = {}) => {
+    const executar = async (m, repetir) => (permitirFallbackHttp
+      ? solicitarComFallback(m, apiKey, conteudo, orcamento, { ...opcoesRetry, repetir503: repetir })
+      : solicitarGemini(m, apiKey, conteudo, orcamento, {
+        ...opcoesRetry, repetir503: repetir, delayMs: opcoesRetry.delayFallbackMs ?? opcoesRetry.delayMs ?? 2500, proximoPasso: 'retry_fallback',
       }).then(r => ({ ...r, modelo: m })));
     try {
-      let res = await executar(modeloAlvo, true);
+      let res = await executar(modeloAlvo, repetir503);
       const mensagem = textoLimpo(res.corpo?.error?.message);
       if (res.resposta.status === 400 && /thinking/i.test(mensagem) &&
           /not supported|does not support|unsupported|unknown|unrecognized|not allowed|invalid|must be|should be|range|cannot|only supported/i.test(mensagem)) {
         delete conteudo.generationConfig.thinkingConfig;
-        res = await executar(res.modelo, true);
+        res = await executar(res.modelo, repetir503);
       }
       if (res.resposta.ok && !res.corpo?.promptFeedback?.blockReason &&
-          res.corpo?.candidates?.[0]?.finishReason === 'RECITATION') {
+          res.corpo?.candidates?.[0]?.finishReason === 'RECITATION' && orcamento.temOrcamento(4000)) {
         console.info('Nova tentativa de organização do edital:', { modelo: res.modelo, origemExtracao, finishReason: 'RECITATION' });
         conteudo.systemInstruction.parts.push({
           text: 'Organize um plano de estudos estruturado a partir deste documento público fornecido pelo usuário. ' +
@@ -649,7 +701,7 @@ async function extrairEdital(body, opcoes = {}) {
             'Produza tópicos de estudo com redação normalizada, evitando copiar parágrafos contínuos literalmente.\n' +
             regrasFidelidade,
         });
-        res = await executar(res.modelo, true);
+        res = await executar(res.modelo, repetir503);
       }
       return res;
     } catch (error) {
@@ -670,11 +722,11 @@ async function extrairEdital(body, opcoes = {}) {
     try {
       return interpretarEdital(resposta, corpo, contexto);
     } catch (error) {
-      if (erroRecuperavelModelo(error) && alternativo && alternativo !== modelo) {
+      if (erroRecuperavelModelo(error) && alternativo && alternativo !== modelo && orcamento.temOrcamento(4000)) {
         console.info('Gemini: tentando modelo alternativo após resposta inválida ou truncada.', {
           modeloOriginal: modelo, modeloAlternativo: alternativo, codigo: error.code,
         });
-        ({ resposta, corpo, modelo } = await chamarModelo(alternativo, { permitirFallbackHttp: false }));
+        ({ resposta, corpo, modelo } = await chamarModelo(alternativo, { permitirFallbackHttp: false, repetir503: false }));
         contexto.modelo = modelo;
         return interpretarEdital(resposta, corpo, contexto);
       }
@@ -687,15 +739,15 @@ async function extrairEdital(body, opcoes = {}) {
     extracao = await interpretarComFallbackModelo();
   } catch (error) {
     // Se o modelo não identificou nenhum cargo no recorte inicial de um PDF grande,
-    // tenta com o documento completo antes de devolver 422.
+    // tenta uma vez com o documento completo antes de devolver 422.
     const semCargosNoRecorte = error?.code === 'CARGO_NAO_ENCONTRADO' &&
       Array.isArray(error.cargosDisponiveis) && error.cargosDisponiveis.length === 0 &&
-      textoCompleto.length > textoEntrada.length;
+      textoCompleto.length > textoEntrada.length && orcamento.temOrcamento(4000);
     if (!semCargosNoRecorte) throw error;
     const usarBinario = entrada.pdfBase64 && (origemExtracao === 'pdf-binario' || pdf?.textoPossivelmenteIncompleto);
     contexto.origemExtracao = usarBinario ? 'pdf-binario' : origemExtracao;
     conteudo.contents[0].parts = montarPartsDocumento(entrada, textoCompleto, contexto.origemExtracao, true);
-    ({ resposta, corpo, modelo } = await chamarModelo(modelo));
+    ({ resposta, corpo, modelo } = await chamarModelo(modelo, { permitirFallbackHttp: false }));
     contexto.modelo = modelo;
     extracao = await interpretarComFallbackModelo();
   }
@@ -703,36 +755,30 @@ async function extrairEdital(body, opcoes = {}) {
   const semConteudo = item => !item.cargoConfirmado || item.resultado.meta.totalMaterias === 0 ||
     item.resultado.meta.totalAssuntos === 0;
   if (semConteudo(extracao)) {
-    const usarBinario = entrada.pdfBase64 && (origemExtracao === 'pdf-binario' || pdf?.textoPossivelmenteIncompleto);
-    contexto.origemExtracao = usarBinario ? 'pdf-binario' : origemExtracao;
-    contexto.cargosAnteriores = extracao.cargosDisponiveis;
-    conteudo.contents[0].parts = montarPartsDocumento(entrada, textoCompleto, contexto.origemExtracao, true);
-    conteudo.systemInstruction.parts.push({
-      text: 'A primeira resposta não localizou conteúdo programático utilizável do cargo solicitado. ' +
-        'Releia o documento completo e TODOS os anexos até a última página, inclusive os de outro órgão em editais conjuntos. ' +
-        'Localize a corporação e o quadro corretos considerando Praça/Soldado, Oficial/Tenente, PM/Polícia Militar e CBM/Corpo de Bombeiros Militar, sem misturar cargos ou especialidades. ' +
-        'Busque CONTEÚDO PROGRAMÁTICO, OBJETOS DE AVALIAÇÃO e ANEXOS e extraia matérias comuns do grupo/nível e matérias específicas desse cargo. ' +
-        'Não invente matérias nem retorne tópicos de outro cargo. Se não localizar o conteúdo, mantenha materias vazio.\n' +
-        regrasFidelidade,
-    });
-    console.info('Nova tentativa para localizar conteúdo programático:', {
-      modelo, origemExtracao: contexto.origemExtracao, documentoCompleto: true,
-    });
-    ({ resposta, corpo, modelo } = await chamarModelo(modelo));
-    contexto.modelo = modelo;
-    extracao = await interpretarComFallbackModelo();
-    if (semConteudo(extracao) && alternativo && alternativo !== modelo) {
+    if (orcamento.temOrcamento(4000)) {
+      const usarBinario = entrada.pdfBase64 && (origemExtracao === 'pdf-binario' || pdf?.textoPossivelmenteIncompleto);
+      contexto.origemExtracao = usarBinario ? 'pdf-binario' : origemExtracao;
       contexto.cargosAnteriores = extracao.cargosDisponiveis;
-      console.info('Gemini: tentando modelo alternativo após conteúdo programático vazio.', {
-        modeloOriginal: modelo, modeloAlternativo: alternativo, origemExtracao: contexto.origemExtracao,
+      conteudo.contents[0].parts = montarPartsDocumento(entrada, textoCompleto, contexto.origemExtracao, true);
+      conteudo.systemInstruction.parts.push({
+        text: 'A primeira resposta não localizou conteúdo programático utilizável do cargo solicitado. ' +
+          'Releia o documento completo e TODOS os anexos até a última página, inclusive os de outro órgão em editais conjuntos. ' +
+          'Localize a corporação e o quadro corretos considerando Praça/Soldado, Oficial/Tenente, PM/Polícia Militar e CBM/Corpo de Bombeiros Militar, sem misturar cargos ou especialidades. ' +
+          'Busque CONTEÚDO PROGRAMÁTICO, OBJETOS DE AVALIAÇÃO e ANEXOS e extraia matérias comuns do grupo/nível e matérias específicas desse cargo. ' +
+          'Não invente matérias nem retorne tópicos de outro cargo. Se não localizar o conteúdo, mantenha materias vazio.\n' +
+          regrasFidelidade,
       });
-      ({ resposta, corpo, modelo } = await chamarModelo(alternativo, { permitirFallbackHttp: false }));
+      console.info('Nova tentativa para localizar conteúdo programático:', {
+        modelo, origemExtracao: contexto.origemExtracao, documentoCompleto: true,
+      });
+      // Apenas 1 confirmação sem cascata de fallback lento para evitar estourar o timeout.
+      ({ resposta, corpo, modelo } = await chamarModelo(modelo, { permitirFallbackHttp: false, repetir503: false }));
       contexto.modelo = modelo;
       extracao = interpretarEdital(resposta, corpo, contexto);
     }
     if (semConteudo(extracao)) {
       throw Object.assign(falha(422,
-        'O conteúdo programático desse cargo não pôde ser localizado no PDF ou texto enviado. Envie os anexos de conteúdo programático completos e tente novamente.',
+        'Não encontramos o conteúdo programático (matérias e assuntos) deste cargo no PDF enviado. Verifique se o anexo de matérias está incluso no arquivo.',
         'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO'), { cargosDisponiveis: extracao.cargosDisponiveis });
     }
   }
@@ -848,10 +894,16 @@ async function extrairCargos(body, opcoes = {}) {
     });
   }
   let recorte;
-  try {
-    recorte = textoLimpo(recortarTextoCargos(textoEntrada));
-  } catch {
-    console.info('Recorte de cargos indisponível; usando documento completo.', { modelo, origemExtracao });
+  // Para PDFs legíveis até 180 mil caracteres, enviar o texto completo limpo garante
+  // consistência determinística sem cortar anexos finais nem oscilar a contagem de cargos.
+  if (entrada.pdfBase64 && origemExtracao === 'pdf-texto' && textoEntrada.length <= 180000) {
+    recorte = textoLimpo(textoEntrada);
+  } else {
+    try {
+      recorte = textoLimpo(recortarTextoCargos(textoEntrada));
+    } catch {
+      console.info('Recorte de cargos indisponível; usando documento completo.', { modelo, origemExtracao });
+    }
   }
   if (!recorte || recorte.length < Math.min(200, textoLimpo(textoEntrada).length)) {
     recorte = textoLimpo(textoEntrada);
@@ -872,9 +924,10 @@ async function extrairCargos(body, opcoes = {}) {
       'Exemplos de grafias a preservar SE constarem literalmente no edital: "2º Tenente da Polícia Militar/Qopm", "2º Tenente da Polícia Militar/Qom/Clínica Geral", "Soldado da Polícia Militar/Qpmg" e "Soldado do Corpo de Bombeiros Militar".',
       'É proibido devolver apenas títulos genéricos como "2º Tenente" ou "Soldado" quando o edital distinguir corporações, quadros ou especialidades.',
       'Examine todos os cabeçalhos e títulos de ANEXOS, CONTEÚDO PROGRAMÁTICO, OBJETOS DE AVALIAÇÃO, CONHECIMENTOS BÁSICOS/ESPECÍFICOS e QUADRO DE PROVAS até a última página.',
-      'Inclua em cargos SOMENTE cargos cujas disciplinas ou matérias da prova estejam efetivamente presentes no documento enviado: seção própria, seção compartilhada que cite o cargo/quadro ou bloco explícito de Conhecimentos Comuns para todos os cargos do mesmo edital.',
-      'IGNORE e NÃO inclua em cargos quem aparece só em portaria de abertura, preâmbulo, tabela de vagas ou atribuições sem conteúdo programático no arquivo. Um segundo edital cortado antes dos anexos de matérias não oferece prova de conteúdo.',
-      'Liste em cargosIgnoradosSemConteudo apenas os nomes de cargos descartados por falta de conteúdo programático; se não houver, use []. Não presuma que anexos ausentes existam fora do documento.',
+      'REGRA DETERMINÍSTICA OBRIGATÓRIA: inclua em cargos SOMENTE cargos cujas disciplinas ou matérias da prova estejam efetivamente presentes neste documento (conteúdo programático ou objetos de avaliação em seção própria, seção compartilhada que cite o cargo/quadro ou bloco explícito de Conhecimentos Comuns para todos os cargos do mesmo edital).',
+      'IGNORE e NÃO inclua em cargos quem aparece só em portaria de abertura, preâmbulo, tabela de vagas ou atribuições sem conteúdo programático no arquivo, inclusive um segundo edital/órgão que apenas inicie no final do arquivo sem trazer o respectivo conteúdo programático neste PDF.',
+      'Liste em cargosIgnoradosSemConteudo os nomes dos cargos descartados por falta de conteúdo programático neste arquivo; se não houver, use []. Não presuma que anexos ausentes existam fora do documento.',
+      'Mantenha nomenclatura estável, completa e inequívoca (órgão/corporação, quadro e especialidade quando houver) e retorne os cargos em ordem determinística de aparição no edital, sem duplicatas.',
       'Não inclua códigos numéricos de vagas ou de tabela no nome do cargo.',
       'Use cabeçalhos, quadros de vagas e títulos dos objetos de avaliação/conteúdo programático para identificar os cargos.',
       'Não confunda disciplinas, etapas da prova ou nomes de setores com cargos.',
@@ -891,8 +944,8 @@ async function extrairCargos(body, opcoes = {}) {
   let resposta;
   let corpo;
   try {
-    const signal = AbortSignal.timeout(110000);
-    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, signal, {
+    const orcamento = criarOrcamentoTempo(opcoes.timeoutTotalMs, opcoes.timeoutTentativaMs);
+    ({ resposta, corpo, modelo } = await solicitarComFallback(modelo, apiKey, conteudo, orcamento, {
       modeloFallback: alternativo,
       delayMs: opcoes.delayMs,
       delayFallbackMs: opcoes.delayFallbackMs,

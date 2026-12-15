@@ -548,7 +548,7 @@ test('conteúdo vazio persistente retorna 422 com código e cargos disponíveis'
   assert.equal(resultado.status, 422);
   assert.equal(resultado.body.codigo, 'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO');
   assert.deepEqual(resultado.body.cargosDisponiveis, ['Delegado']);
-  assert.match(resultado.body.erro, /não pôde ser localizado/);
+  assert.match(resultado.body.erro, /Não encontramos o conteúdo programático/);
   assert.equal(chamadas.length, 2);
 });
 
@@ -1072,15 +1072,68 @@ test('JSON inválido, truncado ou matérias vazias acionam fallback para gemini-
     assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
     assert.equal(resultado.body.meta.modelo, 'gemini-3.5-flash-lite');
 
-    // 3) Matérias vazias persistentes no modelo principal -> retry texto completo + fallback para gemini-3.5-flash-lite.
+    // 3) Matérias vazias persistentes param após 1 confirmação e retornam 422 sem cascata lenta para o modelo fallback.
     chamadas = [];
     const vazio = { ...dados, materias: [] };
-    resultado = await enviar([resposta('STOP', vazio), resposta('STOP', vazio), resposta()]);
-    assert.equal(resultado.status, 200);
-    assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']);
-    assert.equal(resultado.body.meta.modelo, 'gemini-3.5-flash-lite');
+    resultado = await enviar([resposta('STOP', vazio), resposta('STOP', vazio)]);
+    assert.equal(resultado.status, 422);
+    assert.equal(resultado.body.codigo, 'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO');
+    assert.equal(resultado.body.erro, 'Não encontramos o conteúdo programático (matérias e assuntos) deste cargo no PDF enviado. Verifique se o anexo de matérias está incluso no arquivo.');
+    assert.deepEqual(chamadas.map(c => c.modelo), ['gemini-3.8-flash', 'gemini-3.8-flash']);
   } finally {
     process.env.GEMINI_MODEL = 'gemini-3.8-flash';
     process.env.GEMINI_FALLBACK_MODEL = 'gemini-3.8-flash';
   }
+});
+
+test('2º Tenente do Corpo de Bombeiros Militar não é marcado como ambíguo com cargos da PM (QOPM/QOM/QOD)', async () => {
+  const cargos = [
+    '2º Tenente (Oficial da Polícia Militar QOPM)',
+    '2º Tenente (Oficial da Polícia Militar QOM) Clínica Geral',
+    '2º Tenente (Oficial da Polícia Militar QOD)',
+    '2º Tenente do Corpo de Bombeiros Militar',
+  ];
+  const resultado = await enviar([resposta('STOP', {
+    ...dados,
+    cargo: '2º Tenente do Corpo de Bombeiros Militar',
+    cargosDisponiveis: cargos,
+  })], { texto: 'Edital conjunto PM e CBM', cargoAlvo: '2º Tenente do Corpo de Bombeiros Militar' });
+  assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+  assert.equal(resultado.body.cargo, '2º Tenente do Corpo de Bombeiros Militar');
+  assert.equal(chamadas.length, 1);
+
+  // Mesmo se o CBM não constar na lista da PM, jamais deve ser marcado como ambíguo com cargos da PM.
+  const somentePm = cargos.slice(0, 3);
+  const ausente = await enviar([resposta('STOP', {
+    ...dados, cargoEncontrado: false, cargo: '', cargosDisponiveis: somentePm, materias: [],
+  })], { texto: 'Edital apenas PM', cargoAlvo: '2º Tenente do Corpo de Bombeiros Militar' });
+  assert.equal(ausente.status, 422);
+  assert.equal(ausente.body.codigo, 'CARGO_NAO_ENCONTRADO');
+  assert.doesNotMatch(ausente.body.erro, /ambíguo/i);
+});
+
+test('orçamento de tempo curto impede cascata de retries aninhados e retorna 422 rápido em conteúdo ausente', async () => {
+  const { extrairEdital } = require('../geminiService');
+  const vazio = { ...dados, materias: [] };
+  respostas = [resposta('STOP', vazio)];
+  await assert.rejects(
+    extrairEdital(
+      { texto: 'Edital sem anexo de matérias', cargoAlvo: 'Delegado' },
+      {
+        modeloPrincipal: 'gemini-3.5-flash-lite',
+        modeloFallback: 'gemini-3.8-flash',
+        timeoutTotalMs: 2000,
+        timeoutTentativaMs: 1500,
+        etapa: 'usuario-extrair-cargo',
+      },
+    ),
+    error => {
+      assert.equal(error.status, 422);
+      assert.equal(error.code, 'CONTEUDO_PROGRAMATICO_NAO_ENCONTRADO');
+      assert.equal(error.mensagemPublica, 'Não encontramos o conteúdo programático (matérias e assuntos) deste cargo no PDF enviado. Verifique se o anexo de matérias está incluso no arquivo.');
+      return true;
+    },
+  );
+  // Sem orçamento suficiente (<4s restantes), não dispara retry nem fallback em cascata.
+  assert.equal(chamadas.length, 1);
 });

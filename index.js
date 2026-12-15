@@ -84,7 +84,13 @@ function opcoesModeloUsuario(etapa) {
   const fallback = /^(?:none|off)$/i.test(fallbackConfig || '')
     ? ''
     : (fallbackConfig || 'gemini-3.8-flash');
-  return { modeloPrincipal: principal, modeloFallback: fallback, etapa };
+  return {
+    modeloPrincipal: principal,
+    modeloFallback: fallback,
+    etapa,
+    timeoutTotalMs: 45000,
+    timeoutTentativaMs: 25000,
+  };
 }
 
 app.post('/usuarios/editais/ia/cargos', verificarUsuario, express.json({ limit: '4.5mb' }), verificarAcessoIa, async (req, res) => {
