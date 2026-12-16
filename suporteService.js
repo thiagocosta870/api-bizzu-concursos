@@ -126,11 +126,11 @@ function validarTextoMensagem(valor, temAnexos) {
   }
   const limpo = texto(valor);
   const tamanho = Array.from(limpo).length;
-  if (tamanho > 2000) {
-    throw falha(400, 'A mensagem deve ter no máximo 2000 caracteres.');
+  if (tamanho > 10000) {
+    throw falha(400, 'A mensagem deve ter entre 2 e 10000 caracteres.');
   }
   if (!temAnexos && tamanho < 2) {
-    throw falha(400, 'A mensagem deve ter entre 2 e 2000 caracteres.');
+    throw falha(400, 'A mensagem deve ter entre 2 e 10000 caracteres.');
   }
   return limpo;
 }
@@ -213,7 +213,7 @@ async function criarChamadoUsuario(user, body) {
     throw falha(400, 'O assunto deve ter entre 3 e 120 caracteres.');
   }
   const anexos = validarAnexosUsuario(body.anexos, user.uid);
-  const textoMensagem = validarTextoMensagem(body.mensagem, anexos.length > 0);
+  const textoMensagem = validarTextoMensagem(body.mensagem ?? body.texto ?? '', anexos.length > 0);
   if (body.plataforma != null && typeof body.plataforma !== 'string') {
     throw falha(400, 'plataforma deve ser uma string.');
   }
@@ -302,7 +302,7 @@ async function adicionarMensagemUsuario(user, id, body) {
     throw falha(400, 'Envie um objeto JSON com texto ou anexos.');
   }
   const anexos = validarAnexosUsuario(body.anexos, user.uid);
-  const textoMensagem = validarTextoMensagem(body.texto, anexos.length > 0);
+  const textoMensagem = validarTextoMensagem(body.mensagem ?? body.texto ?? '', anexos.length > 0);
 
   const db = firebase.obterFirestore();
   const ref = db.collection('suporte_chamados').doc(chamadoId);
@@ -462,7 +462,6 @@ async function responderChamadoAdmin(admin, id, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw falha(400, 'Envie um objeto JSON com texto da resposta.');
   }
-  const textoResposta = validarTextoMensagem(body.texto, false);
   const status = body.status === undefined ? 'respondido' : texto(body.status).toLowerCase();
   if (!STATUS_RESPOSTA.has(status)) {
     throw falha(400, 'status deve ser respondido ou resolvido.');
@@ -477,23 +476,26 @@ async function responderChamadoAdmin(admin, id, body) {
   const doc = await ref.get();
   if (!doc.exists) throw falha(404, 'Chamado não encontrado.');
   const dados = doc.data() ?? {};
+  const anexos = validarAnexosUsuario(body.anexos, texto(dados.uid));
+  const textoResposta = validarTextoMensagem(body.mensagem ?? body.texto ?? '', anexos.length > 0);
 
   const agoraIso = new Date().toISOString();
   const agoraTs = FieldValue.serverTimestamp();
   const mensagemRef = ref.collection('mensagens').doc();
-  const resumoTexto = resumirMensagem(textoResposta);
+  const resumoTexto = resumirMensagem(textoResposta, anexos.length);
 
   await mensagemRef.set({
     autorTipo: 'admin',
     autorNome: texto(admin.nome) || 'Equipe Bizzu',
     autorEmail: texto(admin.email),
     texto: textoResposta,
-    anexos: [],
+    anexos,
     criadoEm: agoraTs,
   });
   await ref.update({
     status,
     ultimaMensagem: resumoTexto,
+    totalAnexos: (typeof dados.totalAnexos === 'number' ? dados.totalAnexos : 0) + anexos.length,
     atualizadoEm: agoraTs,
     naoLidoUsuario: true,
     naoLidoAdmin: false,

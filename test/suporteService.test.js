@@ -339,3 +339,38 @@ test('isolamento por UID (403), fluxo completo de mensagens, resposta admin com 
   assert.equal(respFalhaPush.body.pushEnviado, false);
   assert.equal(respFalhaPush.body.chamado.status, 'resolvido');
 });
+
+test('suporte aceita mensagem e texto, limite de 10000 e texto vazio com anexo', async () => {
+  const caminho = '/usuarios/suporte/chamados';
+  const abertura = await req('POST', caminho, 'user-1', {
+    categoria: 'duvida', assunto: 'Limite de texto', texto: 'a'.repeat(10000),
+  });
+  assert.equal(abertura.status, 201);
+  assert.equal(abertura.body.mensagem.texto.length, 10000);
+  const id = abertura.body.chamado.id;
+  const mensagens = `${caminho}/${id}/mensagens`;
+  for (const campo of ['mensagem', 'texto']) {
+    const resposta = await req('POST', mensagens, 'user-1', { [campo]: 'b'.repeat(10000) });
+    assert.equal(resposta.status, 201);
+    assert.equal(resposta.body.mensagem.texto.length, 10000);
+    const admin = await req('POST', `/admin/suporte/chamados/${id}/responder`, 'admin', { [campo]: 'c'.repeat(10000), notificarPush: false });
+    assert.equal(admin.status, 200);
+    assert.equal(admin.body.mensagem.texto.length, 10000);
+  }
+  assert.equal((await req('POST', mensagens, 'user-1', { mensagem: '', anexos: [anexoValido('user-1')] })).status, 201);
+  const adminAnexo = await req('POST', `/admin/suporte/chamados/${id}/responder`, 'admin', {
+    mensagem: '', anexos: [anexoValido('user-1', 12)], notificarPush: false,
+  });
+  assert.equal(adminAnexo.status, 200);
+  assert.equal(adminAnexo.body.mensagem.anexos.length, 1);
+  for (const [rota, token, body] of [
+    [caminho, 'user-2', { categoria: 'duvida', assunto: 'Texto longo', mensagem: 'x'.repeat(10001) }],
+    [mensagens, 'user-1', { texto: 'x'.repeat(10001) }],
+    [`/admin/suporte/chamados/${id}/responder`, 'admin', { mensagem: 'x'.repeat(10001) }],
+    [mensagens, 'user-1', { mensagem: '' }],
+  ]) {
+    const erro = await req('POST', rota, token, body);
+    assert.equal(erro.status, 400);
+    assert.equal(erro.body.erro, 'A mensagem deve ter entre 2 e 10000 caracteres.');
+  }
+});

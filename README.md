@@ -16,7 +16,7 @@ Execute `npm test` para verificar o extrator de PDF real e os fluxos HTTP com Fi
 | `FIREBASE_PROJECT_ID` | ID do projeto, para configuração por variáveis separadas. |
 | `FIREBASE_CLIENT_EMAIL` | E-mail da conta de serviço, para configuração por variáveis separadas. |
 | `FIREBASE_PRIVATE_KEY` | Chave privada, para configuração por variáveis separadas. Aceita quebras de linha escapadas como `\n`. |
-| `ADMIN_EMAILS` | E-mails autorizados do Firebase Authentication, separados por vírgula. A comparação ignora maiúsculas e espaços. Lista vazia resulta em acesso negado. |
+| `ADMIN_EMAILS` | E-mails das contas Donas, separados por vírgula. Sempre têm todas as permissões e não podem ser alterados pela API. A comparação ignora maiúsculas e espaços. |
 | `GEMINI_API_KEY` | Chave da API do Gemini, usada somente no servidor. |
 | `GEMINI_MODEL` | Modelo do Gemini. O padrão é `gemini-2.5-flash`. |
 
@@ -35,7 +35,7 @@ O CORS permite origem `*`, métodos GET, POST, PUT, DELETE e OPTIONS, e headers 
 
 ## Extração de edital
 
-O painel deve obter um ID token do Firebase Authentication do mesmo projeto e enviar os headers `Authorization: Bearer <idToken>` e `Content-Type: application/json`. O usuário precisa ter o e-mail listado em `ADMIN_EMAILS`.
+O painel deve obter um ID token do Firebase Authentication do mesmo projeto e enviar os headers `Authorization: Bearer <idToken>` e `Content-Type: application/json`. O usuário precisa ter o e-mail em `ADMIN_EMAILS` ou um documento ativo em `admins/{emailNormalizado}` com a permissão `editais_ia`.
 
 O corpo JSON aceita os campos abaixo.
 
@@ -117,7 +117,7 @@ Os erros retornam JSON no formato `{"erro":"mensagem em português"}`.
 | --- | --- |
 | 400 | Entrada vazia, tipos incorretos, JSON/base64/PDF inválido ou conteúdo recusado pelo Gemini. |
 | 401 | Token ausente, inválido ou expirado. |
-| 403 | E-mail fora de `ADMIN_EMAILS`. |
+| 403 | Administrador ausente, inativo ou sem permissão para o módulo. |
 | 413 | Corpo JSON ou conteúdo para o Gemini muito grande. |
 | 422 | Cargo não encontrado ou ambíguo, com `codigo` e `cargosDisponiveis` estruturados, ou documento bloqueado pelo Gemini. |
 | 429 | Cota do Gemini excedida. |
@@ -129,9 +129,21 @@ Os logs de erro incluem nome, código, mensagem e stack, com ocultação das cre
 
 A implementação usa a API REST `generateContent`, saída estruturada e PDF inline conforme a documentação oficial. [Referência generateContent](https://ai.google.dev/api/generate-content), [saída estruturada](https://ai.google.dev/gemini-api/docs/structured-output), [PDFs](https://ai.google.dev/gemini-api/docs/document-processing).
 
+## Administradores e permissões
+
+`GET /admin/me` retorna o perfil e as permissões da conta autenticada. `GET /admin/admins`, `POST /admin/admins`, `PATCH /admin/admins/:email` e `DELETE /admin/admins/:email` exigem a permissão `admins`. Os documentos ficam em `admins/{emailNormalizado}`. Os perfis `super_admin`, `conteudo` e `suporte` têm conjuntos fixos de permissões; `personalizado` permite escolher cada uma das chaves `dashboard`, `concursos`, `editais_ia`, `disciplinas`, `usuarios`, `notificacoes`, `suporte`, `planos` e `admins`.
+
+Na criação, envie `nome`, `email`, `perfil` e o objeto completo `permissoes`. Sem `criarAcessoSenha`, o acesso funciona com uma conta Firebase Auth já existente ou após login Google. Com `criarAcessoSenha: true`, envie `senhaInicial` de pelo menos seis caracteres; uma conta Auth existente recebe a senha sem perder o acesso Google. `PATCH` aceita `nome`, `perfil`, `permissoes`, `ativo` e `novaSenha`. `DELETE` revoga apenas o acesso administrativo; a conta Firebase Auth permanece. Contas Donas de `ADMIN_EMAILS` e a própria permissão `admins` do administrador logado são protegidas.
+
+As rotas administrativas de extração exigem `editais_ia`, as de notificações exigem `notificacoes`, as de suporte exigem `suporte` e as métricas exigem `dashboard`. Administradores ativos também não consomem a cota diária de IA do usuário.
+
+## Suporte
+
+As rotas de abertura, réplica e resposta aceitam `mensagem` ou `texto`. Sem anexos, o texto deve ter entre 2 e 10.000 caracteres; com ao menos um anexo válido, pode estar vazio. A resposta do administrador pode incluir anexos do caminho de suporte do usuário do chamado.
+
 ## Notificações push de administrador
 
-As três rotas abaixo usam o mesmo token Bearer Firebase e a lista `ADMIN_EMAILS` da extração de editais.
+As três rotas abaixo usam o mesmo token Bearer Firebase e exigem a permissão `notificacoes`.
 
 | Método | Caminho | Resposta 200 |
 | --- | --- | --- |

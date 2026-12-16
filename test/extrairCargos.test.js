@@ -33,6 +33,7 @@ before(async () => {
   process.env.ADMIN_EMAILS = 'admin@example.com';
   const firebase = require('../firebaseAdmin');
   firebase.obterAuth = () => ({ verifyIdToken: async token => ({ email: token === 'admin' ? 'admin@example.com' : 'aluno@example.com' }) });
+  firebase.obterFirestore = () => ({ collection: () => ({ doc: () => ({ get: async () => ({ exists: false }) }) }) });
   console.info = (...args) => logs.push(args);
   console.error = (...args) => logs.push(args);
   global.fetch = async (url, opcoes) => {

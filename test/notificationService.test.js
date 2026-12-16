@@ -35,6 +35,7 @@ function criarFirestore() {
     };
   }
   banco.collection = nome => {
+    if (nome === 'admins') return { doc: id => ({ get: async () => ({ exists: false }) }) };
     assert.ok(['usuarios', 'editais', 'notificacoes_admin'].includes(nome));
     return {
       doc: id => documento(nome, id ?? 'notificacao-' + (++proximoId)),

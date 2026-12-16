@@ -30,6 +30,7 @@ function timestamp(iso) {
 function criarBanco() {
   const banco = { usuarios: [], estudos: [], concursos: [], consultas: 0, falhar: false };
   banco.collection = nome => {
+    if (nome === 'admins') return { doc: id => ({ get: async () => ({ exists: false }) }) };
     if (nome === 'usuarios') return { get: async () => {
       banco.consultas++;
       if (banco.falhar) throw new Error('Firestore indisponível');

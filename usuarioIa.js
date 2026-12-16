@@ -1,13 +1,10 @@
 const firebase = require('./firebaseAdmin');
+const { normalizarEmail, emailsDonos } = require('./adminAccess');
 
 function ehEmailAdmin(email) {
-  const normalizado = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const normalizado = normalizarEmail(email);
   if (!normalizado) return false;
-  const admins = (process.env.ADMIN_EMAILS || '')
-    .split(',')
-    .map(item => item.trim().toLowerCase())
-    .filter(Boolean);
-  return admins.includes(normalizado);
+  return emailsDonos().includes(normalizado);
 }
 
 async function verificarUsuario(req, res, next) {
@@ -34,6 +31,10 @@ function criarVerificadorAcessoIa(etapa = 'extrair-cargo') {
   const ehCargos = etapa === 'cargos';
   return async function verificarAcessoIaEtapa(req, res, next) {
     if (req.user?.isAdmin || ehEmailAdmin(req.user?.email)) return next();
+    if (req.user?.email) {
+      const adminSnap = await firebase.obterFirestore().collection('admins').doc(req.user.email).get();
+      if (adminSnap.exists && adminSnap.data()?.ativo === true) return next();
+    }
     const envVar = ehCargos ? process.env.USER_AI_CARGOS_DAILY_LIMIT : process.env.USER_AI_DAILY_LIMIT;
     const padrao = ehCargos ? 20 : 5;
     const configurado = Number(envVar ?? padrao);

@@ -2,6 +2,7 @@ const express = require('express');
 const openapi = require('./docs/openapi');
 const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
+const { obterMe, listarAdmins, criarAdmin, atualizarAdmin, excluirAdmin } = require('./adminManagementService');
 const { verificarUsuario, verificarAcessoIa, criarVerificadorAcessoIa, estornarCotaIa } = require('./usuarioIa');
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
@@ -116,7 +117,7 @@ app.get('/usuarios/suporte/chamados', verificarUsuario, async (req, res) => {
 });
 
 app.post('/usuarios/suporte/chamados', verificarUsuario, express.json({ limit: '1mb' }), async (req, res) => {
-  res.status(201).json(await criarChamadoUsuario(req.user, req.body));
+  res.status(201).json(await criarChamadoUsuario(req.user, { ...req.body, mensagem: req.body?.mensagem ?? req.body?.texto ?? '' }));
 });
 
 app.get('/usuarios/suporte/chamados/:id', verificarUsuario, async (req, res) => {
@@ -124,50 +125,62 @@ app.get('/usuarios/suporte/chamados/:id', verificarUsuario, async (req, res) => 
 });
 
 app.post('/usuarios/suporte/chamados/:id/mensagens', verificarUsuario, express.json({ limit: '1mb' }), async (req, res) => {
-  res.status(201).json(await adicionarMensagemUsuario(req.user, req.params.id, req.body));
+  res.status(201).json(await adicionarMensagemUsuario(req.user, req.params.id, { ...req.body, mensagem: req.body?.mensagem ?? req.body?.texto ?? '' }));
 });
 
-app.get('/admin/suporte/chamados', verificarAdmin, async (req, res) => {
+app.get('/admin/me', verificarAdmin(), (req, res) => res.json(obterMe(req.admin)));
+app.get('/admin/admins', verificarAdmin('admins'), async (req, res) => res.json(await listarAdmins()));
+app.post('/admin/admins', verificarAdmin('admins'), express.json({ limit: '1mb' }), async (req, res) => {
+  res.status(201).json(await criarAdmin(req.body, req.admin));
+});
+app.patch('/admin/admins/:email', verificarAdmin('admins'), express.json({ limit: '1mb' }), async (req, res) => {
+  res.json(await atualizarAdmin(req.params.email, req.body, req.admin));
+});
+app.delete('/admin/admins/:email', verificarAdmin('admins'), async (req, res) => {
+  res.json(await excluirAdmin(req.params.email, req.admin));
+});
+
+app.get('/admin/suporte/chamados', verificarAdmin('suporte'), async (req, res) => {
   res.json(await listarChamadosAdmin(req.query));
 });
 
-app.get('/admin/suporte/chamados/:id', verificarAdmin, async (req, res) => {
+app.get('/admin/suporte/chamados/:id', verificarAdmin('suporte'), async (req, res) => {
   res.json(await obterChamadoAdmin(req.params.id));
 });
 
-app.post('/admin/suporte/chamados/:id/responder', verificarAdmin, express.json({ limit: '1mb' }), async (req, res) => {
-  res.json(await responderChamadoAdmin(req.admin, req.params.id, req.body));
+app.post('/admin/suporte/chamados/:id/responder', verificarAdmin('suporte'), express.json({ limit: '1mb' }), async (req, res) => {
+  res.json(await responderChamadoAdmin(req.admin, req.params.id, { ...req.body, mensagem: req.body?.mensagem ?? req.body?.texto ?? '' }));
 });
 
-app.patch('/admin/suporte/chamados/:id/status', verificarAdmin, express.json({ limit: '1mb' }), async (req, res) => {
+app.patch('/admin/suporte/chamados/:id/status', verificarAdmin('suporte'), express.json({ limit: '1mb' }), async (req, res) => {
   res.json(await atualizarStatusChamadoAdmin(req.params.id, req.body));
 });
 
-app.post('/admin/extrair-edital', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
+app.post('/admin/extrair-edital', verificarAdmin('editais_ia'), express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await extrairEdital(req.body));
 });
 
-app.post('/admin/extrair-cargos', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
+app.post('/admin/extrair-cargos', verificarAdmin('editais_ia'), express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await extrairCargos(req.body));
 });
 
-app.post('/admin/extrair-editais-lote', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
+app.post('/admin/extrair-editais-lote', verificarAdmin('editais_ia'), express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await extrairEditaisLote(req.body));
 });
 
-app.get('/admin/notificacoes', verificarAdmin, async (req, res) => {
+app.get('/admin/notificacoes', verificarAdmin('notificacoes'), async (req, res) => {
   res.json(await listarNotificacoes());
 });
 
-app.get('/admin/dashboard/metricas', verificarAdmin, async (req, res) => {
+app.get('/admin/dashboard/metricas', verificarAdmin('dashboard'), async (req, res) => {
   res.json(await obterMetricas(req.query.dias));
 });
 
-app.post('/admin/notificacoes/preview-destinatarios', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
+app.post('/admin/notificacoes/preview-destinatarios', verificarAdmin('notificacoes'), express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await previewDestinatarios(req.body));
 });
 
-app.post('/admin/notificacoes/enviar', verificarAdmin, express.json({ limit: '4.5mb' }), async (req, res) => {
+app.post('/admin/notificacoes/enviar', verificarAdmin('notificacoes'), express.json({ limit: '4.5mb' }), async (req, res) => {
   res.json(await enviarNotificacao(req.body, req.admin.email));
 });
 
@@ -250,6 +263,10 @@ app.use((error, req, res, next) => {
     return res.status(error.status || 500).json({
       erro: error.mensagemPublica || 'Falha ao processar as notificações.',
     });
+  }
+  if (req.route?.path === '/admin/admins' || req.route?.path === '/admin/admins/:email') {
+    if (res.headersSent) return next(error);
+    return res.status(error.status || 500).json({ erro: error.mensagemPublica || 'Falha ao gerenciar administradores.' });
   }
   const rotaLote = req.route?.path === '/admin/extrair-editais-lote';
   const rotaCargos = req.route?.path === '/admin/extrair-cargos';

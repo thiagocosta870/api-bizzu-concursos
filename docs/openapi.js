@@ -9,7 +9,7 @@ const json = (descricao, schema, headers) => ({
 const erro = descricao => json(descricao, ref('Erro'));
 const errosAdmin = {
   401: erro('ID token Firebase ausente, inválido ou expirado.'),
-  403: erro('E-mail autenticado não consta em ADMIN_EMAILS.'),
+  403: erro('Administrador inativo, ausente ou sem permissão para o módulo.'),
 };
 const errosExtracao = {
   ...errosAdmin,
@@ -46,13 +46,14 @@ module.exports = {
     { name: 'Admin/Notificações' },
     { name: 'Admin/Dashboard' },
     { name: 'Admin/Suporte' },
+    { name: 'Admin/Administradores' },
     { name: 'Documentação' },
   ],
   components: {
     securitySchemes: {
       firebaseBearer: {
         type: 'http', scheme: 'bearer', bearerFormat: 'JWT',
-        description: 'ID token do Firebase Authentication. Apenas rotas administrativas exigem e-mail em ADMIN_EMAILS.',
+        description: 'ID token do Firebase Authentication. Rotas administrativas exigem conta ativa em admins/{email} ou e-mail em ADMIN_EMAILS.',
       },
     },
     schemas: {
@@ -287,6 +288,31 @@ module.exports = {
           atualizadoEm: { type: 'string', format: 'date-time', nullable: true },
         },
       },
+      AdminPermissoes: {
+        type: 'object', required: ['dashboard', 'concursos', 'editais_ia', 'disciplinas', 'usuarios', 'notificacoes', 'suporte', 'planos', 'admins'],
+        properties: Object.fromEntries(['dashboard', 'concursos', 'editais_ia', 'disciplinas', 'usuarios', 'notificacoes', 'suporte', 'planos', 'admins'].map(chave => [chave, { type: 'boolean' }])),
+      },
+      Administrador: {
+        type: 'object',
+        required: ['email', 'nome', 'perfil', 'ativo', 'ehDono', 'permissoes'],
+        properties: {
+          email: { type: 'string', format: 'email' }, nome: { type: 'string' },
+          perfil: { type: 'string', enum: ['super_admin', 'conteudo', 'suporte', 'personalizado'] },
+          ativo: { type: 'boolean' }, ehDono: { type: 'boolean' }, permissoes: ref('AdminPermissoes'),
+          usaSenha: { type: 'boolean' }, uid: { type: 'string', nullable: true },
+          criadoPor: { type: 'string', nullable: true },
+          criadoEm: { type: 'string', nullable: true }, atualizadoEm: { type: 'string', nullable: true },
+        },
+      },
+      EntradaAdmin: {
+        type: 'object', required: ['nome', 'email', 'perfil', 'permissoes'],
+        properties: {
+          nome: { type: 'string', minLength: 2 }, email: { type: 'string', format: 'email' },
+          perfil: { type: 'string', enum: ['super_admin', 'conteudo', 'suporte', 'personalizado'] },
+          permissoes: ref('AdminPermissoes'), criarAcessoSenha: { type: 'boolean' },
+          senhaInicial: { type: 'string', minLength: 6, writeOnly: true },
+        },
+      },
       SuporteMensagem: {
         type: 'object',
         required: ['id', 'autorTipo', 'autorNome', 'autorEmail', 'texto', 'anexos', 'criadoEm'],
@@ -295,7 +321,7 @@ module.exports = {
           autorTipo: { type: 'string', enum: ['usuario', 'admin'] },
           autorNome: { type: 'string' },
           autorEmail: { type: 'string' },
-          texto: { type: 'string', maxLength: 2000 },
+          texto: { type: 'string', maxLength: 10000 },
           anexos: { type: 'array', maxItems: 4, items: ref('SuporteAnexo') },
           criadoEm: { type: 'string', format: 'date-time', nullable: true },
         },
@@ -317,7 +343,8 @@ module.exports = {
         properties: {
           categoria: { type: 'string', enum: ['duvida', 'bug', 'sugestao', 'edital', 'privacidade'] },
           assunto: { type: 'string', minLength: 3, maxLength: 120 },
-          mensagem: { type: 'string', maxLength: 2000, description: 'Obrigatória (2 a 2000 caracteres) quando não houver anexos.' },
+          mensagem: { type: 'string', maxLength: 10000, description: 'Obrigatória (2 a 10000 caracteres) quando não houver anexos. Aceita também texto.' },
+          texto: { type: 'string', maxLength: 10000 },
           anexos: { type: 'array', maxItems: 4, items: ref('SuporteAnexo') },
           plataforma: { type: 'string' },
           versaoApp: { type: 'string' },
@@ -326,15 +353,17 @@ module.exports = {
       EntradaMensagemSuporte: {
         type: 'object',
         properties: {
-          texto: { type: 'string', maxLength: 2000, description: 'Obrigatório (2 a 2000 caracteres) quando não houver anexos.' },
+          texto: { type: 'string', maxLength: 10000, description: 'Obrigatório (2 a 10000 caracteres) quando não houver anexos. Aceita também mensagem.' },
+          mensagem: { type: 'string', maxLength: 10000 },
           anexos: { type: 'array', maxItems: 4, items: ref('SuporteAnexo') },
         },
       },
       EntradaResponderSuporte: {
         type: 'object',
-        required: ['texto'],
         properties: {
-          texto: { type: 'string', minLength: 2, maxLength: 2000 },
+          texto: { type: 'string', maxLength: 10000, description: 'Aceita também mensagem. Exige 2 caracteres quando não houver anexos.' },
+          mensagem: { type: 'string', maxLength: 10000 },
+          anexos: { type: 'array', maxItems: 4, items: ref('SuporteAnexo') },
           status: { type: 'string', enum: ['respondido', 'resolvido'], default: 'respondido' },
           notificarPush: { type: 'boolean', default: true },
         },
@@ -385,6 +414,33 @@ module.exports = {
         429: erro('Cota diária por UID ou cota Gemini excedida; Retry-After informa espera.'),
         200: json('Estrutura normalizada de um cargo.', ref('EditalExtraido')) },
     } },
+    '/admin/me': { get: { tags: ['Admin/Administradores'], summary: 'Perfil e permissões do administrador autenticado', security: segurancaAdmin,
+      responses: { 200: json('Perfil atual.', ref('Administrador')), ...errosAdmin },
+    } },
+    '/admin/admins': {
+      get: { tags: ['Admin/Administradores'], summary: 'Lista administradores e contas Donas', security: segurancaAdmin,
+        responses: { 200: json('Administradores.', { type: 'object', properties: { admins: { type: 'array', items: ref('Administrador') } } }), ...errosAdmin },
+      },
+      post: { tags: ['Admin/Administradores'], summary: 'Cria acesso administrativo por Google ou E-mail/Senha', security: segurancaAdmin,
+        requestBody: bodyJson(ref('EntradaAdmin')),
+        responses: { 201: json('Administrador criado.', { type: 'object', properties: { admin: ref('Administrador') } }), ...errosAdmin,
+          400: erro('Dados inválidos.'), 409: erro('Administrador já cadastrado.') },
+      },
+    },
+    '/admin/admins/{email}': {
+      patch: { tags: ['Admin/Administradores'], summary: 'Atualiza administrador', security: segurancaAdmin,
+        parameters: [{ name: 'email', in: 'path', required: true, schema: { type: 'string', format: 'email' } }],
+        requestBody: bodyJson({ type: 'object', properties: { nome: { type: 'string' }, perfil: { type: 'string' },
+          permissoes: ref('AdminPermissoes'), ativo: { type: 'boolean' }, novaSenha: { type: 'string', minLength: 6, writeOnly: true } } }),
+        responses: { 200: json('Administrador atualizado.', { type: 'object', properties: { admin: ref('Administrador') } }),
+          ...errosAdmin, 400: erro('Dados inválidos.'), 404: erro('Administrador não encontrado.') },
+      },
+      delete: { tags: ['Admin/Administradores'], summary: 'Revoga acesso administrativo sem excluir conta Firebase Auth', security: segurancaAdmin,
+        parameters: [{ name: 'email', in: 'path', required: true, schema: { type: 'string', format: 'email' } }],
+        responses: { 200: json('Acesso revogado.', { type: 'object', properties: { excluido: { type: 'boolean' }, email: { type: 'string' } } }),
+          ...errosAdmin, 404: erro('Administrador não encontrado.') },
+      },
+    },
     '/admin/extrair-edital': { post: { tags: ['Admin/Editais'], summary: 'Extrai dados de um cargo do edital', security: segurancaAdmin,
       requestBody: bodyJson(ref('EntradaEdital')),
       responses: { 200: json('Dados normalizados do cargo.', ref('EditalExtraido')), ...errosExtracao },

@@ -19,6 +19,7 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
   } });
   firebase.obterFirestore = () => ({
     collection: nome => {
+      if (nome === 'admins') return { doc: () => ({ get: async () => ({ exists: false }) }) };
       assert.equal(nome, 'user_ai_usage', 'Nunca acessar catálogo ou dados pessoais');
       return { doc: uid => ({ collection: nome => {
         assert.equal(nome, 'dias');
@@ -128,7 +129,9 @@ test('IA do usuário: falhas 422/502/503/504 não descontam cota diária e 422 r
   let chamadas = [];
   firebase.obterAuth = () => ({ verifyIdToken: async token => ({ uid: token, email: token + '@example.com' }) });
   firebase.obterFirestore = () => ({
-    collection: () => ({ doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) }),
+    collection: nome => nome === 'admins'
+      ? { doc: () => ({ get: async () => ({ exists: false }) }) }
+      : { doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) },
     runTransaction: async fn => fn({
       get: async ref => ({ exists: contadores.has(ref), data: () => ({ total: contadores.get(ref) }) }),
       set: (ref, dados) => contadores.set(ref, dados.total),
@@ -258,7 +261,9 @@ test('IA do usuário: padrão 3.5-flash-lite -> 3.8-flash, 429 do Gemini vira 50
     },
   });
   firebase.obterFirestore = () => ({
-    collection: () => ({ doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) }),
+    collection: nome => nome === 'admins'
+      ? { doc: () => ({ get: async () => ({ exists: false }) }) }
+      : { doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) },
     runTransaction: async fn => fn({
       get: async ref => ({ exists: contadores.has(ref), data: () => ({ total: contadores.get(ref) }) }),
       set: (ref, dados) => contadores.set(ref, dados.total),
