@@ -1,5 +1,6 @@
 const { FieldValue } = require('firebase-admin/firestore');
 const firebase = require('./firebaseAdmin');
+const { obterConfigPlanos, resolverPlanoEfetivoUsuario } = require('./planosService');
 
 const CATEGORIAS = new Set(['duvida', 'bug', 'sugestao', 'edital', 'privacidade']);
 const STATUS_CHAMADO = new Set(['aberto', 'respondido', 'resolvido']);
@@ -149,6 +150,8 @@ function formatarChamado(doc, fallbackIso) {
     status: texto(dados.status) || 'aberto',
     ultimaMensagem: texto(dados.ultimaMensagem),
     totalAnexos: typeof dados.totalAnexos === 'number' && Number.isFinite(dados.totalAnexos) ? dados.totalAnexos : 0,
+    prioritario: dados.prioritario === true,
+    planoUsuario: dados.planoUsuario === 'pro' ? 'pro' : 'free',
     naoLidoUsuario: Boolean(dados.naoLidoUsuario),
     naoLidoAdmin: Boolean(dados.naoLidoAdmin),
     ...(texto(dados.plataforma) ? { plataforma: texto(dados.plataforma) } : {}),
@@ -179,6 +182,7 @@ async function obterPerfilUsuario(db, user) {
       return {
         nome: texto(dados.nome) || texto(dados.displayName) || texto(user.nome) || texto(user.email).split('@')[0] || 'Usuário',
         email: texto(dados.email) || texto(user.email),
+        dadosUsuario: dados,
       };
     }
   } catch {
@@ -187,6 +191,7 @@ async function obterPerfilUsuario(db, user) {
   return {
     nome: texto(user.nome) || texto(user.email).split('@')[0] || 'Usuário',
     email: texto(user.email),
+    dadosUsuario: {},
   };
 }
 
@@ -231,6 +236,8 @@ async function criarChamadoUsuario(user, body) {
   }
 
   const perfil = await obterPerfilUsuario(db, user);
+  const config = await obterConfigPlanos();
+  const { planoEfetivo } = resolverPlanoEfetivoUsuario(perfil.dadosUsuario);
   const agoraIso = new Date().toISOString();
   const agoraTs = FieldValue.serverTimestamp();
   const chamadoRef = db.collection('suporte_chamados').doc();
@@ -245,6 +252,8 @@ async function criarChamadoUsuario(user, body) {
     status: 'aberto',
     ultimaMensagem: resumirMensagem(textoMensagem, anexos.length),
     totalAnexos: anexos.length,
+    prioritario: config[planoEfetivo].recursos.suportePrioritario === true,
+    planoUsuario: planoEfetivo,
     naoLidoUsuario: false,
     naoLidoAdmin: true,
     ...(plataforma ? { plataforma } : {}),

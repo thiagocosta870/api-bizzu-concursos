@@ -141,6 +141,12 @@ As rotas administrativas de extração exigem `editais_ia`, as de notificações
 
 As rotas de abertura, réplica e resposta aceitam `mensagem` ou `texto`. Sem anexos, o texto deve ter entre 2 e 10.000 caracteres; com ao menos um anexo válido, pode estar vazio. A resposta do administrador pode incluir anexos do caminho de suporte do usuário do chamado.
 
+## Planos e assinaturas
+
+`configuracoes/planos` guarda recursos, limites e preços dos planos Grátis e Bizzu Pro. Na ausência do documento, a API usa os valores padrão definidos em `planosService.js` (Pro: R$ 29,99/mês). A leitura usa cache local de até 10 segundos, invalidado ao salvar a configuração. Administradores com permissão `planos` usam `GET` e `PUT /admin/planos/config` para consultar e alterar a configuração, `GET /admin/planos/usuarios` para ver assinaturas e receita mensal estimada e `PATCH /admin/planos/usuarios/:uid` para atualizar uma assinatura.
+
+O plano Pro só é efetivo quando `planoStatus` é `ativo` e a data `planoExpiraEm` ainda não passou. A listagem de cargos por IA usa `iaListarCargosDia` do plano efetivo. A extração de um cargo exige `cadastrarComIa` e usa `iaExtrairCargoDia`. O valor `-1` representa cota ilimitada; `0` bloqueia o recurso. Chamados de Suporte registram `planoUsuario` e `prioritario` no momento da abertura.
+
 ## Notificações push de administrador
 
 As três rotas abaixo usam o mesmo token Bearer Firebase e exigem a permissão `notificacoes`.

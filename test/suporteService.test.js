@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 
 const firebase = require('../firebaseAdmin');
+const planos = require('../planosService');
 const originalAuth = firebase.obterAuth;
 const originalDb = firebase.obterFirestore;
 const originalMessaging = firebase.obterMessaging;
@@ -110,6 +111,7 @@ let pushes;
 let falharPush;
 
 beforeEach(async () => {
+  planos.invalidarCachePlanos();
   console.error = () => {};
   console.warn = () => {};
   process.env.ADMIN_EMAILS = 'admin@bizzu.com';
@@ -373,4 +375,24 @@ test('suporte aceita mensagem e texto, limite de 10000 e texto vazio com anexo',
     assert.equal(erro.status, 400);
     assert.equal(erro.body.erro, 'A mensagem deve ter entre 2 e 10000 caracteres.');
   }
+});
+
+test('chamado registra prioridade conforme plano efetivo', async () => {
+  await db.collection('usuarios').doc('user-1').update({ plano: 'pro', planoStatus: 'ativo' });
+  const pro = await req('POST', '/usuarios/suporte/chamados', 'user-1', {
+    categoria: 'duvida', assunto: 'Prioridade Pro', mensagem: 'Ajuda com o edital',
+  });
+  assert.equal(pro.status, 201);
+  assert.equal(pro.body.chamado.prioritario, true);
+  assert.equal(pro.body.chamado.planoUsuario, 'pro');
+  await db.collection('usuarios').doc('user-1').update({ planoExpiraEm: '2020-01-01T00:00:00.000Z' });
+  const free = await req('POST', '/usuarios/suporte/chamados', 'user-1', {
+    categoria: 'duvida', assunto: 'Plano expirado', mensagem: 'Ajuda com o edital',
+  });
+  assert.equal(free.status, 201);
+  assert.equal(free.body.chamado.prioritario, false);
+  assert.equal(free.body.chamado.planoUsuario, 'free');
+  const lista = await req('GET', '/admin/suporte/chamados', 'admin');
+  assert.equal(lista.body.chamados.length, 2);
+  assert.equal(lista.body.chamados.filter(item => item.prioritario).length, 1);
 });

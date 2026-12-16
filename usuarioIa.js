@@ -1,5 +1,6 @@
 const firebase = require('./firebaseAdmin');
 const { normalizarEmail, emailsDonos } = require('./adminAccess');
+const { obterConfigPlanos, resolverPlanoEfetivoUsuario } = require('./planosService');
 
 function ehEmailAdmin(email) {
   const normalizado = normalizarEmail(email);
@@ -23,10 +24,7 @@ async function verificarUsuario(req, res, next) {
   next();
 }
 
-// Ponto único para validar assinatura Pro futuramente.
-// - etapa 'extrair-cargo': consome USER_AI_DAILY_LIMIT (padrão 5/dia UTC).
-// - etapa 'cargos': usa limite anti-abuso separado USER_AI_CARGOS_DAILY_LIMIT (padrão 20/dia UTC).
-// Reserva atomicamente para evitar corrida e estorna em falhas internas/da IA.
+// Reserva atomicamente uma cota por etapa e estorna em falhas internas/da IA.
 function criarVerificadorAcessoIa(etapa = 'extrair-cargo') {
   const ehCargos = etapa === 'cargos';
   return async function verificarAcessoIaEtapa(req, res, next) {
@@ -35,16 +33,21 @@ function criarVerificadorAcessoIa(etapa = 'extrair-cargo') {
       const adminSnap = await firebase.obterFirestore().collection('admins').doc(req.user.email).get();
       if (adminSnap.exists && adminSnap.data()?.ativo === true) return next();
     }
-    const envVar = ehCargos ? process.env.USER_AI_CARGOS_DAILY_LIMIT : process.env.USER_AI_DAILY_LIMIT;
-    const padrao = ehCargos ? 20 : 5;
-    const configurado = Number(envVar ?? padrao);
-    if (!Number.isSafeInteger(configurado) || configurado < 0) {
-      return res.status(503).json({ erro: 'Limite de IA configurado incorretamente.' });
+    const db = firebase.obterFirestore();
+    const [usuarioSnap, config] = await Promise.all([
+      db.collection('usuarios').doc(req.user.uid).get(), obterConfigPlanos(),
+    ]);
+    const { planoEfetivo: planoAtual } = resolverPlanoEfetivoUsuario(usuarioSnap.exists ? usuarioSnap.data() : {});
+    const plano = config[planoAtual];
+    const configurado = ehCargos ? plano.limites.iaListarCargosDia : plano.limites.iaExtrairCargoDia;
+    if ((!ehCargos && plano.recursos.cadastrarComIa !== true) || configurado === 0) {
+      return res.status(403).json({ erro: 'O cadastro de edital com IA está disponível no plano Bizzu Pro.',
+        codigo: 'PLANO_RECURSO_BLOQUEADO', recurso: 'cadastrarComIa', planoAtual });
     }
+    if (configurado === -1) return next();
     const agora = new Date();
     const dia = agora.toISOString().slice(0, 10);
     const chaveDia = ehCargos ? `${dia}_cargos` : dia;
-    const db = firebase.obterFirestore();
     // Coleção interna: não contém PDFs, prompts, e-mails ou resultados extraídos.
     const ref = db.collection('user_ai_usage').doc(req.user.uid).collection('dias').doc(chaveDia);
     const resultado = await db.runTransaction(async transaction => {

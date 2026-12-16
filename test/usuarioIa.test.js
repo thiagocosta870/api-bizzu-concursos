@@ -1,6 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const planos = require('../planosService');
+
+function configTeste(limiteExtrair = 1) {
+  return { free: planos.PADRAO.free, pro: { ...planos.PADRAO.pro,
+    limites: { ...planos.PADRAO.pro.limites, iaExtrairCargoDia: limiteExtrair } } };
+}
 
 test('IA do usuário: autenticação, cota persistente, isolamento e contrato real', async t => {
   const firebase = require('../firebaseAdmin');
@@ -12,6 +18,8 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
   let chamadas = 0;
   let resultado;
   let transacoes = Promise.resolve();
+  let config = configTeste(2);
+  planos.invalidarCachePlanos();
   firebase.obterAuth = () => ({ verifyIdToken: async (token, revoked) => {
     assert.ok(revoked === true || revoked === undefined);
     if (token === 'invalido') throw new Error('inválido');
@@ -20,6 +28,8 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
   firebase.obterFirestore = () => ({
     collection: nome => {
       if (nome === 'admins') return { doc: () => ({ get: async () => ({ exists: false }) }) };
+      if (nome === 'usuarios') return { doc: () => ({ get: async () => ({ exists: true, data: () => ({ plano: 'pro', planoStatus: 'ativo' }) }) }) };
+      if (nome === 'configuracoes') return { doc: () => ({ get: async () => ({ exists: true, data: () => config }) }) };
       assert.equal(nome, 'user_ai_usage', 'Nunca acessar catálogo ou dados pessoais');
       return { doc: uid => ({ collection: nome => {
         assert.equal(nome, 'dias');
@@ -111,6 +121,8 @@ test('IA do usuário: autenticação, cota persistente, isolamento e contrato re
   assert.equal((await enviar(extrair, 'admin', { texto: 'Edital público', cargoAlvo: 'Analista' })).status, 200);
   assert.equal((await enviar('/admin/extrair-edital', 'aluno')).status, 403);
   process.env.USER_AI_DAILY_LIMIT = '1';
+  config = configTeste(1);
+  planos.invalidarCachePlanos();
   const concorrentes = await Promise.all([enviar(extrair, 'concorrente', { texto: 'Edital', cargoAlvo: 'Analista' }),
     enviar(extrair, 'concorrente', { texto: 'Edital', cargoAlvo: 'Analista' })]);
   assert.deepEqual(concorrentes.map(r => r.status).sort(), [200, 429]);
@@ -125,12 +137,15 @@ test('IA do usuário: falhas 422/502/503/504 não descontam cota diária e 422 r
   const originalFetch = global.fetch;
   const ambiente = { ...process.env };
   const contadores = new Map();
+  planos.invalidarCachePlanos();
   let respostas = [];
   let chamadas = [];
   firebase.obterAuth = () => ({ verifyIdToken: async token => ({ uid: token, email: token + '@example.com' }) });
   firebase.obterFirestore = () => ({
     collection: nome => nome === 'admins'
       ? { doc: () => ({ get: async () => ({ exists: false }) }) }
+      : nome === 'usuarios' ? { doc: () => ({ get: async () => ({ exists: true, data: () => ({ plano: 'pro', planoStatus: 'ativo' }) }) }) }
+      : nome === 'configuracoes' ? { doc: () => ({ get: async () => ({ exists: true, data: () => configTeste(1) }) }) }
       : { doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) },
     runTransaction: async fn => fn({
       get: async ref => ({ exists: contadores.has(ref), data: () => ({ total: contadores.get(ref) }) }),
@@ -249,6 +264,7 @@ test('IA do usuário: padrão 3.5-flash-lite -> 3.8-flash, 429 do Gemini vira 50
   const originalError = console.error;
   const ambiente = { ...process.env };
   const contadores = new Map();
+  planos.invalidarCachePlanos();
   let respostas = [];
   let chamadas = [];
 
@@ -263,6 +279,8 @@ test('IA do usuário: padrão 3.5-flash-lite -> 3.8-flash, 429 do Gemini vira 50
   firebase.obterFirestore = () => ({
     collection: nome => nome === 'admins'
       ? { doc: () => ({ get: async () => ({ exists: false }) }) }
+      : nome === 'usuarios' ? { doc: () => ({ get: async () => ({ exists: true, data: () => ({ plano: 'pro', planoStatus: 'ativo' }) }) }) }
+      : nome === 'configuracoes' ? { doc: () => ({ get: async () => ({ exists: true, data: () => configTeste(1) }) }) }
       : { doc: uid => ({ collection: () => ({ doc: dia => uid + '/' + dia }) }) },
     runTransaction: async fn => fn({
       get: async ref => ({ exists: contadores.has(ref), data: () => ({ total: contadores.get(ref) }) }),

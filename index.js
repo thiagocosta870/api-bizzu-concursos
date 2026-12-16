@@ -3,6 +3,7 @@ const openapi = require('./docs/openapi');
 const { listarEditais, buscarEdital, listarMaterias } = require('./editais');
 const { verificarAdmin } = require('./verificarAdmin');
 const { obterMe, listarAdmins, criarAdmin, atualizarAdmin, excluirAdmin } = require('./adminManagementService');
+const { obterConfigPlanos, salvarConfigPlanos, listarUsuariosPlanos, atualizarPlanoUsuario } = require('./planosService');
 const { verificarUsuario, verificarAcessoIa, criarVerificadorAcessoIa, estornarCotaIa } = require('./usuarioIa');
 const { extrairEdital, extrairCargos, extrairEditaisLote } = require('./geminiService');
 const { previewDestinatarios, enviarNotificacao, listarNotificacoes } = require('./notificationService');
@@ -140,6 +141,15 @@ app.delete('/admin/admins/:email', verificarAdmin('admins'), async (req, res) =>
   res.json(await excluirAdmin(req.params.email, req.admin));
 });
 
+app.get('/admin/planos/config', verificarAdmin('planos'), async (req, res) => res.json(await obterConfigPlanos()));
+app.put('/admin/planos/config', verificarAdmin('planos'), express.json({ limit: '1mb' }), async (req, res) => {
+  res.json(await salvarConfigPlanos(req.body, req.admin.email));
+});
+app.get('/admin/planos/usuarios', verificarAdmin('planos'), async (req, res) => res.json(await listarUsuariosPlanos()));
+app.patch('/admin/planos/usuarios/:uid', verificarAdmin('planos'), express.json({ limit: '1mb' }), async (req, res) => {
+  res.json(await atualizarPlanoUsuario(req.params.uid, req.body, req.admin.email));
+});
+
 app.get('/admin/suporte/chamados', verificarAdmin('suporte'), async (req, res) => {
   res.json(await listarChamadosAdmin(req.query));
 });
@@ -267,6 +277,12 @@ app.use((error, req, res, next) => {
   if (req.route?.path === '/admin/admins' || req.route?.path === '/admin/admins/:email') {
     if (res.headersSent) return next(error);
     return res.status(error.status || 500).json({ erro: error.mensagemPublica || 'Falha ao gerenciar administradores.' });
+  }
+  if (req.route?.path.startsWith('/admin/planos/')) {
+    if (res.headersSent) return next(error);
+    if (error.type === 'entity.too.large') return res.status(413).json({ erro: 'O JSON excede o limite de 1 MB.' });
+    if (error.type === 'entity.parse.failed') return res.status(400).json({ erro: 'O corpo da requisição deve conter JSON válido.' });
+    return res.status(error.status || 500).json({ erro: error.mensagemPublica || 'Falha ao processar os planos.' });
   }
   const rotaLote = req.route?.path === '/admin/extrair-editais-lote';
   const rotaCargos = req.route?.path === '/admin/extrair-cargos';
