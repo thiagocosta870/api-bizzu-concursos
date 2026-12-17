@@ -1,0 +1,523 @@
+{
+  "executadoEm": "2026-12-17T00:38:13.422Z",
+  "ambiente": "Express local, Firebase em memória, sem Gemini",
+  "definicaoFalhas": "HTTP 4xx/5xx + erros de conexão/timeout + mismatches/resets; percentual sobre requisições enviadas",
+  "cenarios": [
+    {
+      "nome": "Carga Leve (Baseline)",
+      "conexoes": 10,
+      "duracaoSegundos": 10.01,
+      "rotas": [
+        "/editais",
+        "/materias"
+      ],
+      "metodosRotas": [
+        {
+          "metodo": "GET",
+          "rota": "/editais"
+        },
+        {
+          "metodo": "GET",
+          "rota": "/materias"
+        }
+      ],
+      "totalRequisicoes": 81050,
+      "requisicoes": 81050,
+      "p95": 1.6315,
+      "requisicoesEnviadas": 81060,
+      "totalFalhas": 0,
+      "taxaFalhas": 0,
+      "errosExecucao": 0,
+      "rps": 8106.6,
+      "failuresPerSec": 0,
+      "averageSizeBytes": 454.51,
+      "requisicoesPorSegundo": {
+        "media": 8106.6,
+        "pico": 8680
+      },
+      "latenciaMs": {
+        "min": 1,
+        "median": 1,
+        "p50": 1,
+        "average": 1.03,
+        "media": 1.03,
+        "p95": 1.6315,
+        "p99": 2,
+        "max": 20
+      },
+      "throughputMBps": 3.684,
+      "respostas": {
+        "2xx": 81050,
+        "4xx": 0,
+        "5xx": 0
+      },
+      "timeouts": 0,
+      "errosConexao": 0,
+      "autocannon": {
+        "url": "http://127.0.0.1:60837",
+        "connections": 10,
+        "sampleInt": 1000,
+        "pipelining": 1,
+        "duration": 10.01,
+        "samples": 10,
+        "start": "2026-12-17T00:37:43.199Z",
+        "finish": "2026-12-17T00:37:53.208Z",
+        "errors": 0,
+        "timeouts": 0,
+        "mismatches": 0,
+        "non2xx": 0,
+        "resets": 0,
+        "1xx": 0,
+        "2xx": 81050,
+        "3xx": 0,
+        "4xx": 0,
+        "5xx": 0,
+        "statusCodeStats": {
+          "200": {
+            "count": 81050
+          }
+        },
+        "latency": {
+          "average": 1.03,
+          "mean": 1.03,
+          "stddev": 0.28,
+          "min": 1,
+          "max": 20,
+          "p0_001": 1,
+          "p0_01": 1,
+          "p0_1": 1,
+          "p1": 1,
+          "p2_5": 1,
+          "p10": 1,
+          "p25": 1,
+          "p50": 1,
+          "p75": 1,
+          "p90": 1,
+          "p97_5": 1,
+          "p99": 2,
+          "p99_9": 3,
+          "p99_99": 19,
+          "p99_999": 20,
+          "totalCount": 81050
+        },
+        "requests": {
+          "average": 8106.6,
+          "mean": 8106.6,
+          "stddev": 754.98,
+          "min": 6070,
+          "max": 8680,
+          "total": 81050,
+          "p0_001": 6071,
+          "p0_01": 6071,
+          "p0_1": 6071,
+          "p1": 6071,
+          "p2_5": 6071,
+          "p10": 6071,
+          "p25": 7911,
+          "p50": 8375,
+          "p75": 8567,
+          "p90": 8623,
+          "p97_5": 8687,
+          "p99": 8687,
+          "p99_9": 8687,
+          "p99_99": 8687,
+          "p99_999": 8687,
+          "sent": 81060
+        },
+        "throughput": {
+          "average": 3683737.6,
+          "mean": 3683737.6,
+          "stddev": 342634.51,
+          "min": 2759270,
+          "max": 3945060,
+          "total": 36837680,
+          "p0_001": 2760703,
+          "p0_01": 2760703,
+          "p0_1": 2760703,
+          "p1": 2760703,
+          "p2_5": 2760703,
+          "p10": 2760703,
+          "p25": 3596287,
+          "p50": 3805183,
+          "p75": 3891199,
+          "p90": 3917823,
+          "p97_5": 3946495,
+          "p99": 3946495,
+          "p99_9": 3946495,
+          "p99_99": 3946495,
+          "p99_999": 3946495
+        }
+      },
+      "avaliacao": {
+        "aprovado": true,
+        "status": "APROVADO",
+        "criterios": [
+          {
+            "criterio": "p95 <= 500 ms",
+            "valor": 1.6315,
+            "aprovado": true
+          },
+          {
+            "criterio": "taxaFalhas <= 1%",
+            "valor": 0,
+            "aprovado": true
+          },
+          {
+            "criterio": "requisicoes >= 1",
+            "valor": 81050,
+            "aprovado": true
+          },
+          {
+            "criterio": "errosExecucao === 0",
+            "valor": 0,
+            "aprovado": true
+          }
+        ]
+      }
+    },
+    {
+      "nome": "Carga Moderada",
+      "conexoes": 50,
+      "duracaoSegundos": 10.02,
+      "rotas": [
+        "/editais",
+        "/editais/edital-1"
+      ],
+      "metodosRotas": [
+        {
+          "metodo": "GET",
+          "rota": "/editais"
+        },
+        {
+          "metodo": "GET",
+          "rota": "/editais/edital-1"
+        }
+      ],
+      "totalRequisicoes": 79150,
+      "requisicoes": 79150,
+      "p95": 7.2092,
+      "requisicoesEnviadas": 79200,
+      "totalFalhas": 0,
+      "taxaFalhas": 0,
+      "errosExecucao": 0,
+      "rps": 7916,
+      "failuresPerSec": 0,
+      "averageSizeBytes": 527.98,
+      "requisicoesPorSegundo": {
+        "media": 7916,
+        "pico": 8100
+      },
+      "latenciaMs": {
+        "min": 5,
+        "median": 6,
+        "p50": 6,
+        "average": 5.89,
+        "media": 5.89,
+        "p95": 7.2092,
+        "p99": 8,
+        "max": 27
+      },
+      "throughputMBps": 4.18,
+      "respostas": {
+        "2xx": 79150,
+        "4xx": 0,
+        "5xx": 0
+      },
+      "timeouts": 0,
+      "errosConexao": 0,
+      "autocannon": {
+        "url": "http://127.0.0.1:60837",
+        "connections": 50,
+        "sampleInt": 1000,
+        "pipelining": 1,
+        "duration": 10.02,
+        "samples": 10,
+        "start": "2026-12-17T00:37:53.245Z",
+        "finish": "2026-12-17T00:38:03.266Z",
+        "errors": 0,
+        "timeouts": 0,
+        "mismatches": 0,
+        "non2xx": 0,
+        "resets": 0,
+        "1xx": 0,
+        "2xx": 79150,
+        "3xx": 0,
+        "4xx": 0,
+        "5xx": 0,
+        "statusCodeStats": {
+          "200": {
+            "count": 79150
+          }
+        },
+        "latency": {
+          "average": 5.89,
+          "mean": 5.89,
+          "stddev": 0.78,
+          "min": 5,
+          "max": 27,
+          "p0_001": 5,
+          "p0_01": 5,
+          "p0_1": 5,
+          "p1": 5,
+          "p2_5": 5,
+          "p10": 5,
+          "p25": 6,
+          "p50": 6,
+          "p75": 6,
+          "p90": 6,
+          "p97_5": 7,
+          "p99": 8,
+          "p99_9": 10,
+          "p99_99": 27,
+          "p99_999": 27,
+          "totalCount": 79150
+        },
+        "requests": {
+          "average": 7916,
+          "mean": 7916,
+          "stddev": 261,
+          "min": 7250,
+          "max": 8100,
+          "total": 79150,
+          "p0_001": 7251,
+          "p0_01": 7251,
+          "p0_1": 7251,
+          "p1": 7251,
+          "p2_5": 7251,
+          "p10": 7251,
+          "p25": 7951,
+          "p50": 8003,
+          "p75": 8051,
+          "p90": 8103,
+          "p97_5": 8103,
+          "p99": 8103,
+          "p99_9": 8103,
+          "p99_99": 8103,
+          "p99_999": 8103,
+          "sent": 79200
+        },
+        "throughput": {
+          "average": 4179968,
+          "mean": 4179968,
+          "stddev": 138421.93,
+          "min": 3826600,
+          "max": 4276800,
+          "total": 41789800,
+          "p0_001": 3827711,
+          "p0_01": 3827711,
+          "p0_1": 3827711,
+          "p1": 3827711,
+          "p2_5": 3827711,
+          "p10": 3827711,
+          "p25": 4202495,
+          "p50": 4227071,
+          "p75": 4255743,
+          "p90": 4280319,
+          "p97_5": 4280319,
+          "p99": 4280319,
+          "p99_9": 4280319,
+          "p99_99": 4280319,
+          "p99_999": 4280319
+        }
+      },
+      "avaliacao": {
+        "aprovado": true,
+        "status": "APROVADO",
+        "criterios": [
+          {
+            "criterio": "p95 <= 500 ms",
+            "valor": 7.2092,
+            "aprovado": true
+          },
+          {
+            "criterio": "taxaFalhas <= 1%",
+            "valor": 0,
+            "aprovado": true
+          },
+          {
+            "criterio": "requisicoes >= 1",
+            "valor": 79150,
+            "aprovado": true
+          },
+          {
+            "criterio": "errosExecucao === 0",
+            "valor": 0,
+            "aprovado": true
+          }
+        ]
+      }
+    },
+    {
+      "nome": "Estresse / Pico",
+      "conexoes": 100,
+      "duracaoSegundos": 10.11,
+      "rotas": [
+        "/editais",
+        "/api-docs.json"
+      ],
+      "metodosRotas": [
+        {
+          "metodo": "GET",
+          "rota": "/editais"
+        },
+        {
+          "metodo": "GET",
+          "rota": "/api-docs.json"
+        }
+      ],
+      "totalRequisicoes": 31175,
+      "requisicoes": 31175,
+      "p95": 43.3609,
+      "requisicoesEnviadas": 31275,
+      "totalFalhas": 0,
+      "taxaFalhas": 0,
+      "errosExecucao": 0,
+      "rps": 3117.6,
+      "failuresPerSec": 0,
+      "averageSizeBytes": 27117.64,
+      "requisicoesPorSegundo": {
+        "media": 3117.6,
+        "pico": 3347
+      },
+      "latenciaMs": {
+        "min": 21,
+        "median": 31,
+        "p50": 31,
+        "average": 31.86,
+        "media": 31.86,
+        "p95": 43.3609,
+        "p99": 58,
+        "max": 89
+      },
+      "throughputMBps": 84.535,
+      "respostas": {
+        "2xx": 31175,
+        "4xx": 0,
+        "5xx": 0
+      },
+      "timeouts": 0,
+      "errosConexao": 0,
+      "autocannon": {
+        "url": "http://127.0.0.1:60837",
+        "connections": 100,
+        "sampleInt": 1000,
+        "pipelining": 1,
+        "duration": 10.11,
+        "samples": 10,
+        "start": "2026-12-17T00:38:03.299Z",
+        "finish": "2026-12-17T00:38:13.411Z",
+        "errors": 0,
+        "timeouts": 0,
+        "mismatches": 0,
+        "non2xx": 0,
+        "resets": 0,
+        "1xx": 0,
+        "2xx": 31175,
+        "3xx": 0,
+        "4xx": 0,
+        "5xx": 0,
+        "statusCodeStats": {
+          "200": {
+            "count": 31175
+          }
+        },
+        "latency": {
+          "average": 31.86,
+          "mean": 31.86,
+          "stddev": 7.09,
+          "min": 21,
+          "max": 89,
+          "p0_001": 21,
+          "p0_01": 21,
+          "p0_1": 21,
+          "p1": 22,
+          "p2_5": 22,
+          "p10": 23,
+          "p25": 27,
+          "p50": 31,
+          "p75": 36,
+          "p90": 39,
+          "p97_5": 48,
+          "p99": 58,
+          "p99_9": 75,
+          "p99_99": 89,
+          "p99_999": 89,
+          "totalCount": 31175
+        },
+        "requests": {
+          "average": 3117.6,
+          "mean": 3117.6,
+          "stddev": 183.96,
+          "min": 2847,
+          "max": 3347,
+          "total": 31175,
+          "p0_001": 2847,
+          "p0_01": 2847,
+          "p0_1": 2847,
+          "p1": 2847,
+          "p2_5": 2847,
+          "p10": 2847,
+          "p25": 2875,
+          "p50": 3201,
+          "p75": 3253,
+          "p90": 3253,
+          "p97_5": 3347,
+          "p99": 3347,
+          "p99_9": 3347,
+          "p99_99": 3347,
+          "p99_999": 3347,
+          "sent": 31275
+        },
+        "throughput": {
+          "average": 84534886.41,
+          "mean": 84534886.41,
+          "stddev": 5702174.35,
+          "min": 76015700,
+          "max": 89695034,
+          "total": 845392350,
+          "p0_001": 76021759,
+          "p0_01": 76021759,
+          "p0_1": 76021759,
+          "p1": 76021759,
+          "p2_5": 76021759,
+          "p10": 76021759,
+          "p25": 77201407,
+          "p50": 86900735,
+          "p75": 89718783,
+          "p90": 89718783,
+          "p97_5": 89718783,
+          "p99": 89718783,
+          "p99_9": 89718783,
+          "p99_99": 89718783,
+          "p99_999": 89718783
+        }
+      },
+      "avaliacao": {
+        "aprovado": true,
+        "status": "APROVADO",
+        "criterios": [
+          {
+            "criterio": "p95 <= 500 ms",
+            "valor": 43.3609,
+            "aprovado": true
+          },
+          {
+            "criterio": "taxaFalhas <= 1%",
+            "valor": 0,
+            "aprovado": true
+          },
+          {
+            "criterio": "requisicoes >= 1",
+            "valor": 31175,
+            "aprovado": true
+          },
+          {
+            "criterio": "errosExecucao === 0",
+            "valor": 0,
+            "aprovado": true
+          }
+        ]
+      }
+    }
+  ]
+}
