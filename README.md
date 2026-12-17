@@ -1,220 +1,135 @@
 # API Bizzu Concursos
 
-API Express em CommonJS para Node 24, com leitura da coleção `editais` do Cloud Firestore e extração de editais pelo Google Gemini.
-
-## Configuração
-
-Execute `npm install`, copie `.env.example` para `.env` e preencha as variáveis. Para iniciar localmente, execute `node index.js`. A porta padrão é 3000, configurável por `PORT`.
-
-Na Vercel, cadastre as mesmas variáveis nas configurações do projeto e faça um novo deploy.
+API Node.js/Express 5 que fornece editais e disciplinas ao aplicativo Flutter e serviços de administração, IA, suporte, planos, notificações e métricas ao painel React. Usa Firebase Admin SDK, Google Gemini e OpenAPI/Swagger. A execução em produção é definida para Vercel em `vercel.json`.
+
+## Estrutura do projeto
+
+```text
+├── index.js                    Rotas Express, CORS e tratamento de erros.
+├── editais.js                  Leitura e normalização de editais e disciplinas.
+├── firebaseAdmin.js            Inicialização do Firebase Admin SDK.
+├── adminAccess.js              Perfis e chaves de permissão RBAC.
+├── verificarAdmin.js           Autenticação e autorização administrativa.
+├── usuarioIa.js                Autenticação do usuário e cota de IA por plano.
+├── adminManagementService.js   Gestão das contas administrativas.
+├── planosService.js            Configuração de planos e assinaturas de usuários.
+├── geminiService.js            Extração de editais e cargos com Gemini.
+├── pdfExtractor.js             Extração local de texto de PDFs.
+├── suporteService.js           Chamados e mensagens de suporte.
+├── notificationService.js      Prévia, envio e histórico de notificações.
+├── dashboardService.js         Métricas do Firestore e Google Analytics 4.
+├── docs/                       Especificação OpenAPI e relatório consolidado.
+├── scripts/                    Teste de carga e gerador do relatório.
+├── test/                       Suítes Node.js e auxiliares de teste.
+└── reports/                    Resultados JSON e cobertura gerada localmente.
+```
+
+## Configuração e execução local
+
+Use Node.js 24 e npm. O repositório não fixa a versão em `package.json`; Node.js 24 é a versão registrada na execução dos testes. Instale as dependências, copie o exemplo de configuração e inicie a API:
+
+```powershell
+npm install
+Copy-Item .env.example .env
+node index.js
+```
+
+Por padrão, a API escuta na porta 3000; `PORT` permite alterá-la. O arquivo `.env` é carregado fora de produção e deve conter credenciais válidas para rotas que acessam Firebase ou Gemini.
+
+| Variável em `.env.example` | Obrigatoriedade | Função |
+|---|---|---|
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Obrigatória **ou** o trio abaixo | JSON da conta de serviço Firebase; tem prioridade sobre as variáveis separadas. |
+| `FIREBASE_PROJECT_ID` | Obrigatória se não houver JSON | ID do projeto Firebase. |
+| `FIREBASE_CLIENT_EMAIL` | Obrigatória se não houver JSON | E-mail da conta de serviço. |
+| `FIREBASE_PRIVATE_KEY` | Obrigatória se não houver JSON | Chave privada da conta de serviço; aceita quebras de linha escapadas. |
+| `ADMIN_EMAILS` | Obrigatória para configurar contas Donas | E-mails separados por vírgula; essas contas recebem todas as permissões. |
+| `GEMINI_API_KEY` | Obrigatória para as rotas de IA | Chave usada pelo servidor para chamar o Gemini. |
+| `GEMINI_MODEL` | Opcional | Modelo principal das rotas de extração administrativa; padrão `gemini-3.8-flash`. |
+| `GEMINI_FALLBACK_MODEL` | Opcional | Modelo alternativo administrativo; padrão `gemini-3.5-flash-lite`; `none` desativa. |
+| `USER_AI_GEMINI_MODEL` | Opcional | Modelo principal das rotas de IA do usuário; padrão `gemini-3.5-flash-lite`. |
+| `USER_AI_GEMINI_FALLBACK_MODEL` | Opcional | Modelo alternativo da IA do usuário; padrão `gemini-3.8-flash`; `none` desativa. |
+| `USER_AI_DAILY_LIMIT` | Opcional; sem efeito no código atual | Consta no exemplo, mas não é lida pela API. Os limites são configurados nos planos via `PUT /admin/planos/config`. |
+| `GA4_PROPERTY_ID` | Opcional | ID numérico da propriedade GA4; sem ele, o dashboard mantém os dados do Firestore. |
+
+## Documentação OpenAPI / Swagger e mapa de rotas
+
+`GET /api-docs` abre a interface Swagger UI; `GET /api-docs.json` retorna a especificação OpenAPI definida em `docs/openapi.js`. As rotas protegidas exigem `Authorization: Bearer <ID token Firebase>`. Nas rotas administrativas, o e-mail deve estar em `ADMIN_EMAILS` ou em um documento ativo de `admins`; as permissões abaixo são chaves RBAC verificadas por `verificarAdmin.js`. Contas Donas têm todas as permissões e não podem ser desativadas ou excluídas pela API.
+
+| Módulo | Método | Rota | Autenticação / permissão | Descrição curta |
+|---|---|---|---|---|
+| Públicas | GET | `/` | Nenhuma | Verifica disponibilidade. |
+| Públicas | GET | `/editais` | Nenhuma | Lista resumos de editais ativos. |
+| Públicas | GET | `/editais/:id` | Nenhuma | Consulta um edital; retorna 404 se ausente. |
+| Públicas | GET | `/materias` | Nenhuma | Lista disciplinas do catálogo. |
+| Documentação | GET | `/api-docs` | Nenhuma | Abre Swagger UI; `/api-docs/` também é aceito. |
+| Documentação | GET | `/api-docs.json` | Nenhuma | Retorna OpenAPI em JSON. |
+| Usuário / IA | POST | `/usuarios/editais/ia/cargos` | Token de usuário; cota do plano | Identifica os cargos do edital. |
+| Usuário / IA | POST | `/usuarios/editais/ia/extrair-cargo` | Token de usuário; recurso e cota do plano | Extrai matérias do cargo escolhido. |
+| Usuário / Suporte | GET | `/usuarios/suporte/chamados` | Token de usuário | Lista os próprios chamados. |
+| Usuário / Suporte | POST | `/usuarios/suporte/chamados` | Token de usuário | Abre um chamado. |
+| Usuário / Suporte | GET | `/usuarios/suporte/chamados/:id` | Token de usuário | Consulta o próprio chamado e suas mensagens. |
+| Usuário / Suporte | POST | `/usuarios/suporte/chamados/:id/mensagens` | Token de usuário | Adiciona mensagem ao próprio chamado. |
+| Admin / RBAC | GET | `/admin/me` | Token de administrador | Retorna perfil e permissões efetivas. |
+| Admin / Equipe | GET | `/admin/admins` | Admin: `admins` | Lista administradores. |
+| Admin / Equipe | POST | `/admin/admins` | Admin: `admins` | Cria administrador. |
+| Admin / Equipe | PATCH | `/admin/admins/:email` | Admin: `admins` | Atualiza administrador. |
+| Admin / Equipe | DELETE | `/admin/admins/:email` | Admin: `admins` | Exclui administrador. |
+| Admin / Planos | GET | `/admin/planos/config` | Admin: `planos` | Consulta configuração de planos. |
+| Admin / Planos | PUT | `/admin/planos/config` | Admin: `planos` | Atualiza recursos e limites dos planos. |
+| Admin / Planos | GET | `/admin/planos/usuarios` | Admin: `planos` | Lista usuários e planos. |
+| Admin / Planos | PATCH | `/admin/planos/usuarios/:uid` | Admin: `planos` | Atualiza o plano de um usuário. |
+| Admin / Editais IA | POST | `/admin/extrair-edital` | Admin: `editais_ia` | Extrai dados de um cargo do edital. |
+| Admin / Editais IA | POST | `/admin/extrair-cargos` | Admin: `editais_ia` | Detecta cargos de um edital. |
+| Admin / Editais IA | POST | `/admin/extrair-editais-lote` | Admin: `editais_ia` | Extrai vários cargos em lote. |
+| Admin / Notificações | GET | `/admin/notificacoes` | Admin: `notificacoes` | Consulta histórico de notificações. |
+| Admin / Notificações | POST | `/admin/notificacoes/preview-destinatarios` | Admin: `notificacoes` | Calcula destinatários antes do envio. |
+| Admin / Notificações | POST | `/admin/notificacoes/enviar` | Admin: `notificacoes` | Envia notificações e registra o resultado. |
+| Admin / Suporte | GET | `/admin/suporte/chamados` | Admin: `suporte` | Lista chamados. |
+| Admin / Suporte | GET | `/admin/suporte/chamados/:id` | Admin: `suporte` | Consulta um chamado. |
+| Admin / Suporte | POST | `/admin/suporte/chamados/:id/responder` | Admin: `suporte` | Responde ao chamado. |
+| Admin / Suporte | PATCH | `/admin/suporte/chamados/:id/status` | Admin: `suporte` | Atualiza o status do chamado. |
+| Admin / Dashboard | GET | `/admin/dashboard/metricas` | Admin: `dashboard` | Agrega métricas do Firestore e GA4. |
+
+O middleware CORS responde a `OPTIONS` em qualquer caminho com HTTP 200. Requisições de extração de PDF usam JSON com `pdfBase64`; não há upload multipart.
+
+## Testes e qualidade
+
+| Camada | Comando | O que verifica |
+|---|---|---|
+| **Testes unitários e de serviços** | `npm test` | Serviços, regras de negócio, RBAC, suporte e planos com dependências simuladas; inclui testes HTTP e da avaliação da carga. |
+| **Funcional — caixa-preta** | `npm run test:funcional` | Requisições HTTP reais à instância local; contratos, partição de equivalência, valor-limite e segurança nos casos `CT-01` a `CT-26`. |
+| **Estrutural — caixa-branca / cobertura** | `npm run test:estrutural` | Executa toda a suíte sob `c8` e mede linhas, branches e funções. Abra `reports/coverage/index.html` após executar. |
+| **Carga — desempenho** | `npm run test:carga` | `autocannon` com 10, 50 e 100 conexões em Express local e Firebase em memória, sem consumo de cotas reais do Firestore ou Gemini. |
+
+O teste de carga aprova cada cenário somente se os **quatro critérios** de `avaliarResultado` forem atendidos:
 
-Execute `npm test` para verificar o extrator de PDF real e os fluxos HTTP com Firebase/Gemini simulados no Node 24.
+1. `p95 <= 500` ms.
+2. `taxaFalhas <= 1`%, ou no máximo 1% de falhas.
+3. `requisicoes >= 1`, pelo menos uma requisição executada.
+4. `errosExecucao === 0`, nenhum erro de execução identificado.
 
-| Variável | Uso |
-| --- | --- |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | JSON completo da conta de serviço Firebase. Tem prioridade sobre as variáveis separadas. |
-| `FIREBASE_PROJECT_ID` | ID do projeto, para configuração por variáveis separadas. |
-| `FIREBASE_CLIENT_EMAIL` | E-mail da conta de serviço, para configuração por variáveis separadas. |
-| `FIREBASE_PRIVATE_KEY` | Chave privada, para configuração por variáveis separadas. Aceita quebras de linha escapadas como `\n`. |
-| `ADMIN_EMAILS` | E-mails das contas Donas, separados por vírgula. Sempre têm todas as permissões e não podem ser alterados pela API. A comparação ignora maiúsculas e espaços. |
-| `GEMINI_API_KEY` | Chave da API do Gemini, usada somente no servidor. |
-| `GEMINI_MODEL` | Modelo do Gemini. O padrão é `gemini-2.5-flash`. |
+Depois das suítes, execute `npm run test:relatorio` para regenerar `docs/RELATORIO_TESTES.md` a partir dos resultados gravados. O relatório registra os seguintes valores da última execução:
 
-## Rotas
-
-| Método | Caminho | Resposta |
-| --- | --- | --- |
-| GET | `/` | Mensagem de disponibilidade. |
-| GET | `/editais` | Array de `{ id, orgao, cargo, nivel, dataProva }` (todos string; `id` = ID do documento). Ignora apenas `ativo === false`. Legados com `id` numérico primeiro, em ordem crescente. |
-| GET | `/editais/:id` | Busca por ID do documento ou pelo campo `id` legado (numérico). Retorna o resumo + `materias: [{ nome, assuntos: string[] }]`, com `dataProva` em `YYYY-MM-DD` ou `""`. 404 `{ "erro": "Edital não encontrado" }`. |
-| GET | `/materias` | `string[]` com os `nome` da coleção `disciplinas`, sem duplicatas e em ordem alfabética (pt-BR). |
-| POST | `/admin/extrair-edital` | Dados extraídos e normalizados, com metadados. |
-| OPTIONS | Todos os caminhos | Preflight CORS com status 200. |
+| Suíte / cenário | Resultado registrado |
+|---|---|
+| Funcional | 26/26 casos aprovados. |
+| Estrutural | 95,87% de linhas, 83,71% de branches e 96,08% de funções. |
 
-O CORS permite origem `*`, métodos GET, POST, PUT, DELETE e OPTIONS, e headers `Content-Type` e `Authorization`. Isso atende ao painel em `https://painel-adm-bizzu-concursos.vercel.app` e ao desenvolvimento em `http://localhost:5173`.
+Resumo dos três cenários de carga, conforme `reports/carga-resultado.json`:
 
-## Extração de edital
+| Conexões | Requisições | RPS | Falhas | Falhas/s | p95 | Resultado |
+|---:|---:|---:|---:|---:|---:|---|
+| 10 | 81.050 | 8.106,6 | 0 (0%) | 0 | 1,63 ms | **APROVADO** |
+| 50 | 79.150 | 7.916 | 0 (0%) | 0 | 7,21 ms | **APROVADO** |
+| 100 | 31.175 | 3.117,6 | 0 (0%) | 0 | 43,36 ms | **APROVADO** |
 
-O painel deve obter um ID token do Firebase Authentication do mesmo projeto e enviar os headers `Authorization: Bearer <idToken>` e `Content-Type: application/json`. O usuário precisa ter o e-mail em `ADMIN_EMAILS` ou um documento ativo em `admins/{emailNormalizado}` com a permissão `editais_ia`.
+- **ms:** milissegundos, unidade de latência.
+- **RPS:** requisições concluídas por segundo, em média.
+- **p95:** 95% das respostas têm latência igual ou inferior ao valor indicado.
+- **p99:** 99% das respostas têm latência igual ou inferior ao valor indicado.
 
-O corpo JSON aceita os campos abaixo.
+O detalhamento de `CT-01` a `CT-26`, a cobertura por arquivo e o glossário estendido estão no [relatório consolidado em Markdown](./docs/RELATORIO_TESTES.md) e no [Relatório Consolidado de Testes (PDF)](./docs/Relat%C3%B3rio%20Consolidado%20de%20Testes%20%E2%80%94%20API%20Bizzu%20Concursos%20%282%29.pdf). Dados: [resultado funcional](./reports/funcional-resultado.json) e [resultado de carga](./reports/carga-resultado.json). A cobertura HTML é gerada localmente e fica fora do Git.
 
-| Campo | Tipo | Uso |
-| --- | --- | --- |
-| `texto` | string opcional | Texto do edital ou conteúdo programático. |
-| `pdfBase64` | string opcional | PDF em base64, sem o prefixo `data:application/pdf;base64,`. |
-| `fileName` | string opcional | Nome do arquivo para contexto. |
-| `cargoAlvo` | string obrigatória | Cargo específico cujas matérias e assuntos serão extraídos. |
+## Deploy (Vercel)
 
-Pelo menos `texto` ou `pdfBase64` deve estar preenchido. Ambos podem ser enviados juntos. `cargoAlvo` é obrigatório e recebe `trim()` antes da extração. Sua ausência ou um valor vazio retorna HTTP 400 com `{"erro":"Informe o cargo específico do edital antes de processar."}`.
-
-O prompt orienta a selecionar os Conhecimentos Gerais do nível/grupo do cargo solicitado e seus Conhecimentos Específicos. O Gemini retorna os cargos disponíveis para conferência pelo serviço. O prompt e a normalização em Node removem códigos numéricos e prefixos de tabela, ajustam as iniciais e os espaços, e usam `Cargo/Especialidade` quando houver especialidade, ou somente `Cargo` quando não houver. A lista é deduplicada e ordenada alfabeticamente.
-
-Diferenças de maiúsculas/minúsculas, acentos, plural simples e hífen no lugar de barra são aceitas quando identificam um único cargo. Entradas genéricas que correspondem a várias especialidades são rejeitadas. O campo `cargo` da resposta de sucesso contém o nome padronizado do cargo selecionado.
-
-Se o cargo não for encontrado ou for ambíguo, a API retorna HTTP 422 com a estrutura abaixo. Quando nenhum cargo puder ser identificado no documento, `cargosDisponiveis` será `[]`.
-
-~~~json
-{
-  "erro": "O cargo informado não foi encontrado de forma exata neste edital.",
-  "codigo": "CARGO_NAO_ENCONTRADO",
-  "cargosDisponiveis": [
-    "Analista Legislativo/Produtor Multimídia",
-    "Técnico Legislativo/Administrativa"
-  ]
-}
-~~~
-
-Subitens mantêm o tópico pai como prefixo, por exemplo `Fotografia - Composição`. As instruções orientam a preservar essa hierarquia ao remover a numeração e a usar ` - ` como separador.
-
-~~~json
-{
-  "texto": "Órgão Municipal. Cargo Analista. Ensino Superior. Prova em 20/12/2027. Língua Portuguesa: interpretação de textos.",
-  "cargoAlvo": "Analista"
-}
-~~~
-
-A resposta 200 segue o exemplo.
-
-~~~json
-{
-  "orgao": "Órgão Municipal",
-  "cargo": "Analista",
-  "nivel": "Superior",
-  "dataProva": "2027-12-20",
-  "materias": [
-    {
-      "nome": "Língua Portuguesa",
-      "assuntos": ["Interpretação de textos"]
-    }
-  ],
-  "meta": {
-    "modelo": "gemini-2.5-flash",
-    "totalMaterias": 1,
-    "totalAssuntos": 1,
-    "origemExtracao": "texto"
-  }
-}
-~~~
-
-O serviço consulta as matérias existentes no Firestore para orientar o Gemini a reutilizar os nomes do catálogo. Normaliza strings, datas e níveis, reúne matérias repetidas e remove assuntos duplicados. Datas ausentes ou inválidas resultam em `""`, e matérias podem ter `assuntos: []`.
-
-O painel pode enviar o PDF inteiro. O servidor extrai o texto de todas as páginas com `unpdf`, carregado por `import()` dinâmico no projeto CommonJS. A extração de texto usa o build serverless do PDF.js incluído na biblioteca.
-
-Após limpar espaços, quebras excessivas e cabeçalhos/rodapés repetidos nas bordas, o serviço usa o texto quando houver pelo menos 500 caracteres alfanuméricos. Em caso de erro ou texto insuficiente, envia automaticamente o PDF binário ao Gemini. O campo `meta.origemExtracao` e os logs identificam `pdf-texto`, `pdf-binario` ou `texto`.
-
-Acima de 45.000 caracteres, o recorte exige títulos identificáveis de cronograma e conteúdo programático/objetos de avaliação. Preserva as primeiras cinco páginas e todo o texto desde o primeiro bloco crítico até o fim, incluindo anexos. A identificação anterior de cargos, vagas, escolaridade ou provas antecipa o início desse trecho para preservar suas continuações. Quando os títulos forem incertos, envia o texto limpo completo.
-
-O prompt organiza todos os tópicos como checklist, preservando as matérias, assuntos, leis, artigos e subitens do cargo. Em `RECITATION`, faz uma única nova tentativa com temperatura `0.35` e instruções para normalizar a redação mantendo o conteúdo integral. Se o bloqueio persistir, retorna HTTP 502 com `"O filtro anti-cópia (RECITATION) do Gemini bloqueou a resposta literal deste edital. Tente novamente ou teste com o modelo principal."`.
-
-O painel pode revisar os dados extraídos e atribuir um `id` inteiro ao salvar os seis campos do edital na coleção `editais`. `meta` serve à conferência da extração. A rota realiza a leitura do catálogo e retorna os dados para revisão.
-
-O parser aceita JSON de até `4.5mb`. O base64 aumenta o tamanho do PDF em aproximadamente um terço, e o limite da infraestrutura da Vercel também se aplica ao corpo completo. A chamada ao Gemini tem timeout de 55 segundos, sujeita ao tempo máximo configurado na função Vercel.
-
-Os erros retornam JSON no formato `{"erro":"mensagem em português"}`.
-
-| HTTP | Situação |
-| --- | --- |
-| 400 | Entrada vazia, tipos incorretos, JSON/base64/PDF inválido ou conteúdo recusado pelo Gemini. |
-| 401 | Token ausente, inválido ou expirado. |
-| 403 | Administrador ausente, inativo ou sem permissão para o módulo. |
-| 413 | Corpo JSON ou conteúdo para o Gemini muito grande. |
-| 422 | Cargo não encontrado ou ambíguo, com `codigo` e `cargosDisponiveis` estruturados, ou documento bloqueado pelo Gemini. |
-| 429 | Cota do Gemini excedida. |
-| 500 | Configuração ausente/inválida ou falha interna. |
-| 502 | Falha de comunicação, indisponibilidade ou resposta inválida/incompleta do Gemini. |
-| 504 | Timeout da chamada ao Gemini. |
-
-Os logs de erro incluem nome, código, mensagem e stack, com ocultação das credenciais configuradas.
-
-A implementação usa a API REST `generateContent`, saída estruturada e PDF inline conforme a documentação oficial. [Referência generateContent](https://ai.google.dev/api/generate-content), [saída estruturada](https://ai.google.dev/gemini-api/docs/structured-output), [PDFs](https://ai.google.dev/gemini-api/docs/document-processing).
-
-## Administradores e permissões
-
-`GET /admin/me` retorna o perfil e as permissões da conta autenticada. `GET /admin/admins`, `POST /admin/admins`, `PATCH /admin/admins/:email` e `DELETE /admin/admins/:email` exigem a permissão `admins`. Os documentos ficam em `admins/{emailNormalizado}`. Os perfis `super_admin`, `conteudo` e `suporte` têm conjuntos fixos de permissões; `personalizado` permite escolher cada uma das chaves `dashboard`, `concursos`, `editais_ia`, `disciplinas`, `usuarios`, `notificacoes`, `suporte`, `planos` e `admins`.
-
-Na criação, envie `nome`, `email`, `perfil` e o objeto completo `permissoes`. Sem `criarAcessoSenha`, o acesso funciona com uma conta Firebase Auth já existente ou após login Google. Com `criarAcessoSenha: true`, envie `senhaInicial` de pelo menos seis caracteres; uma conta Auth existente recebe a senha sem perder o acesso Google. `PATCH` aceita `nome`, `perfil`, `permissoes`, `ativo` e `novaSenha`. `DELETE` revoga apenas o acesso administrativo; a conta Firebase Auth permanece. Contas Donas de `ADMIN_EMAILS` e a própria permissão `admins` do administrador logado são protegidas.
-
-As rotas administrativas de extração exigem `editais_ia`, as de notificações exigem `notificacoes`, as de suporte exigem `suporte` e as métricas exigem `dashboard`. Administradores ativos também não consomem a cota diária de IA do usuário.
-
-## Suporte
-
-As rotas de abertura, réplica e resposta aceitam `mensagem` ou `texto`. Sem anexos, o texto deve ter entre 2 e 10.000 caracteres; com ao menos um anexo válido, pode estar vazio. A resposta do administrador pode incluir anexos do caminho de suporte do usuário do chamado.
-
-## Planos e assinaturas
-
-`configuracoes/planos` guarda recursos, limites e preços dos planos Grátis e Bizzu Pro. Na ausência do documento, a API usa os valores padrão definidos em `planosService.js` (Pro: R$ 29,99/mês). A leitura usa cache local de até 10 segundos, invalidado ao salvar a configuração. Administradores com permissão `planos` usam `GET` e `PUT /admin/planos/config` para consultar e alterar a configuração, `GET /admin/planos/usuarios` para ver assinaturas e receita mensal estimada e `PATCH /admin/planos/usuarios/:uid` para atualizar uma assinatura.
-
-O plano Pro só é efetivo quando `planoStatus` é `ativo` e a data `planoExpiraEm` ainda não passou. A listagem de cargos por IA usa `iaListarCargosDia` do plano efetivo. A extração de um cargo exige `cadastrarComIa` e usa `iaExtrairCargoDia`. O valor `-1` representa cota ilimitada; `0` bloqueia o recurso. Chamados de Suporte registram `planoUsuario` e `prioritario` no momento da abertura.
-
-## Notificações push de administrador
-
-As três rotas abaixo usam o mesmo token Bearer Firebase e exigem a permissão `notificacoes`.
-
-| Método | Caminho | Resposta 200 |
-| --- | --- | --- |
-| GET | `/admin/notificacoes` | `{ notificacoes: [...], resumo: { totalDisparos, sucessos, falhas } }`. Os últimos 50 registros aparecem por `criadoEm` decrescente. O resumo considera todo o histórico. |
-| POST | `/admin/notificacoes/preview-destinatarios` | `{ totalDestinatarios, totalTokens, concursoNome?, usuarioNome?, usuarioEmail? }`. |
-| POST | `/admin/notificacoes/enviar` | `{ notificacao: {...}, resumo: { totalDestinatarios, totalTokens, sucessos, falhas } }`. |
-
-A prévia recebe `{ tipoAlvo, concursoId?, usuarioId? }`. `tipoAlvo` aceita `todos`, `concurso` ou `usuario`. `concursoId` é obrigatório para concurso, e `usuarioId` é obrigatório para usuário. IDs numéricos de concursos são convertidos para strings ao acessar os documentos.
-
-O envio recebe os mesmos campos de público, além de `titulo` obrigatório com até 100 caracteres, `mensagem` obrigatória com até 300 caracteres, `rotaApp` opcional e `dadosExtras` como objeto JSON opcional.
-
-~~~json
-{
-  "titulo": "Novo conteúdo disponível",
-  "mensagem": "Confira as atualizações do seu concurso.",
-  "tipoAlvo": "concurso",
-  "concursoId": "14",
-  "rotaApp": "/editais/14",
-  "dadosExtras": { "origem": "painel-admin" }
-}
-~~~
-
-O público usa a coleção raiz `usuarios`. Para concursos, o serviço carrega o edital oficial em `editais/{concursoId}` e consulta `collectionGroup("concursos").get()`. Aceita correspondência por ID do documento, `id` ou `editalId`, ou pelo nome do concurso do usuário comparado a `orgao`/`nome` e pelo cargo do edital quando preenchido. A comparação de nomes e cargos ignora caixa, acentos e espaços extras.
-
-`totalDestinatarios` conta os usuários encontrados, incluindo os que estão sem token. `totalTokens` conta os tokens únicos extraídos de `fcmToken` e do array opcional `fcmTokens`. A prévia pode retornar zero tokens. O envio nesse caso retorna HTTP 400 com `{"erro":"Nenhum dispositivo com token FCM ativo foi encontrado para esse público."}`. Usuário ou edital oficial ausente retorna 404.
-
-O serviço usa `sendEachForMulticast` em lotes de até 500 tokens. `data` contém `tipoAlvo`, `concursoId`, `rotaApp` e `notificacaoId`, com todos os valores em string. Os dados extras também são convertidos para strings, com objetos/arrays serializados em JSON. Os quatro campos de controle prevalecem sobre dados extras de mesmo nome. Chaves reservadas do FCM são rejeitadas com 400.
-
-O histórico em `notificacoes_admin` guarda os dados do disparo, os contadores e o e-mail autenticado em `enviadoPor`. O registro é criado antes do primeiro lote e atualizado após cada lote. `status` assume `enviando`, `concluido` ou `interrompido`. `criadoEm` usa timestamp do servidor no Firestore e é retornado como data ISO na API. `sucessos` contabiliza aceitação pelo FCM. Falhas são agregadas por código nos logs.
-
-Se uma falha de persistência interromper um envio parcial, a API retorna 500 com o ID do registro para conferência no histórico antes de reenviar. Os testes de notificações rodam com `npm test` usando Firestore e FCM simulados.
-
-## Métricas do dashboard
-
-`GET /admin/dashboard/metricas?dias=28` usa `verificarAdmin` e aceita `dias=7`, `28` ou `90`, com padrão `28`. Valores inválidos retornam HTTP 400.
-
-Configure `GA4_PROPERTY_ID` com o ID numérico da propriedade GA4 vinculada ao Firebase. A autenticação OAuth2 reutiliza `client_email` e `private_key` do mesmo parser de conta de serviço do Firebase, incluindo a configuração por JSON completo ou por variáveis separadas. O cliente JWT de `google-auth-library` usa o escopo `https://www.googleapis.com/auth/analytics.readonly`.
-
-Ative a Google Analytics Data API no projeto e conceda ao e-mail da conta de serviço acesso de leitor à propriedade GA4. As instruções oficiais descrevem a ativação da API e a concessão de acesso à propriedade. [Configuração da Data API](https://developers.google.com/analytics/devguides/reporting/data/v1/quickstart-client-libraries).
-
-A resposta tem os blocos abaixo.
-
-| Campo | Conteúdo |
-| --- | --- |
-| `periodo` | `dias`, `inicio`, `fim` e `fusoHorario`. Inclui o dia atual. As agregações do Firestore usam `America/Fortaleza`. |
-| `analytics` | `disponivel`, `configurado` e os relatórios. Na indisponibilidade, inclui `motivo`. |
-| `firestore` | Resumos e séries agregadas do Firestore. |
-
-Quando disponível, `analytics.usuariosPorDia` contém `data`, `active1DayUsers`, `active7DayUsers`, `active28DayUsers` e `newUsers`. `analytics.versoesApp` contém até seis itens com `versao` e `usuariosAtivos`.
-
-`analytics.tempoReal` contém `usuariosAtivosUltimos30Minutos`, `porMinuto` com os 30 itens `{ minutesAgo, usuariosAtivos }` de 0 a 29, e até cinco `paises` com `{ pais, usuariosAtivos }`. O total de usuários vem da agregação TOTAL do GA4. As consultas diárias e de versões usam o intervalo informado, e as consultas de tempo real usam os últimos 30 minutos.
-
-| Campo de `firestore` | Conteúdo |
-| --- | --- |
-| `resumoUsuarios` | `total`, `comPushAtivo` com `fcmToken` string preenchida e `novosNoPeriodo`. |
-| `cadastrosPorDia` | Itens `{ data, total }` baseados em `criadoEm`. |
-| `estudosPorDia` | Itens `{ data, minutos, sessoes }` baseados em `historico_estudos`. |
-| `topMateriasEstudadas` | Até seis itens `{ materia, minutos }` somados no período. |
-| `topConcursosEstudados` | Até seis itens `{ nome, cargo, alunosAtivos }`. Conta alunos existentes com vínculos atuais em `usuarios/{uid}/concursos`, agrupados por nome e cargo normalizados. Cada aluno conta uma vez por grupo. |
-| `resumoPush` | `totalDisparos`, `sucessos` e `falhas` de todo o histórico, usando as mesmas agregações do serviço de notificações. |
-
-As séries diárias preenchem com zero os dias sem registros. As sessões usam `data` e, quando ausente ou inválida, `timestampLocal`. São aceitos Timestamp do Firestore, Date, epoch em segundos/milissegundos e datas em ISO ou `DD/MM/YYYY`. Datas locais mantêm seu dia, e instantes com fuso são convertidos para `America/Fortaleza`. Sessões com duração inválida ou negativa são desconsideradas.
-
-O cache em memória dura dois minutos para relatórios e agregações do Firestore, e 30 segundos para tempo real. Consultas simultâneas compartilham a mesma carga. As chaves distinguem período, propriedade GA4 e dia atual. O cache é local a cada instância serverless.
-
-Se a propriedade estiver ausente, sem permissão, com cota excedida ou indisponível, a rota retorna HTTP 200 com os dados do Firestore e `analytics: { disponivel: false, motivo, configurado }`. Os logs registram status e códigos de diagnóstico. Uma falha de leitura do Firestore retorna HTTP 500 com `{"erro":"Falha ao carregar as métricas do dashboard."}`.
-
-`npm test` inclui agregações simuladas, relatórios GA4, fallback, autenticação admin e expiração dos dois caches.
+`vercel.json` encaminha todas as requisições para `index.js` como função `@vercel/node`, com duração máxima configurada de 120 segundos. Configure a branch `main` como branch de produção no projeto Vercel ao conectar este repositório. Cadastre na Vercel as variáveis necessárias de Firebase, Gemini e administração; `.env` é usado apenas na execução local. Publique as alterações na `main` para acionar o deploy conforme a integração Git configurada no projeto Vercel.
